@@ -1,0 +1,21 @@
+{
+  "name": "@social-auto-publisher-core/backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Backend Worker for social-auto-publisher-core",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "lint": "eslint src tests",
+    "dev": "wrangler dev --port 8788"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250109.0",
+    "typescript": "^5.6.0",
+    "vitest": "^2.0.0",
+    "eslint": "^8.57.0",
+    "@typescript-eslint/eslint-plugin": "^8.0.0",
+    "@typescript-eslint/parser": "^8.0.0"
+  }
+}

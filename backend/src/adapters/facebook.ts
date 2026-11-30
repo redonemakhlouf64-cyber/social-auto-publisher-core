@@ -1,0 +1,290 @@
+/**
+ * Facebook Pages adapter.
+ *
+ * Auth: Meta OAuth 2.0 (Facebook Login). Publishes as a Page via the Graph API.
+ * Graph API version: v21.0 (current as of 2026). Required publish scopes:
+ *   pages_show_list, pages_read_engagement, pages_manage_posts
+ * Never publishes to a personal profile — only to Pages the user administers.
+ *
+ * Official endpoints:
+ *   OAuth dialog   https://www.facebook.com/v21.0/dialog/oauth
+ *   Token exchange https://graph.facebook.com/v21.0/oauth/access_token
+ *   Accounts       GET  https://graph.facebook.com/v21.0/me/accounts
+ *   Publish        POST https://graph.facebook.com/v21.0/{page-id}/feed
+ *   Photo upload   POST https://graph.facebook.com/v21.0/{page-id}/photos
+ */
+
+import type {
+  SocialAdapter,
+  AdapterPublishInput,
+  PublishResult,
+  Platform,
+  SocialAccount,
+  AdapterTokenResult,
+  AdapterConnectResult,
+} from '../types';
+import {
+  AdapterError,
+  NotConfiguredError,
+  CredentialsError,
+  RateLimitError,
+  okResult,
+  failResult,
+  platformFetch,
+} from './base';
+
+const GRAPH_VERSION = 'v21.0';
+const GRAPH_BASE = `https://graph.facebook.com/${GRAPH_VERSION}`;
+
+/* ------------------------------------------------------------------ */
+/* FacebookAdapter                                                    */
+/* ------------------------------------------------------------------ */
+
+export class FacebookAdapter implements SocialAdapter {
+  readonly platform: Platform = 'facebook';
+
+  constructor(
+    private readonly env: {
+      FACEBOOK_APP_ID?: string;
+      FACEBOOK_APP_SECRET?: string;
+      APP_URL?: string;
+    },
+  ) {}
+
+  private requireCreds(): void {
+    if (!this.env.FACEBOOK_APP_ID || !this.env.FACEBOOK_APP_SECRET) {
+      throw new NotConfiguredError(
+        'facebook',
+        'Set FACEBOOK_APP_ID and FACEBOOK_APP_SECRET.',
+      );
+    }
+  }
+
+  async connect(state: string): Promise<AdapterConnectResult> {
+    this.requireCreds();
+    const redirectUri = `${this.env.APP_URL ?? ''}/api/v1/auth/facebook/callback`;
+    const scopes = ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts'].join(',');
+    const params = new URLSearchParams({
+      client_id: this.env.FACEBOOK_APP_ID,
+      redirect_uri: redirectUri,
+      state,
+      scope: scopes,
+      response_type: 'code',
+      auth_type: 'rerequest',
+      display: 'page',
+    });
+    return {
+      authorizationUrl: `https://www.facebook.com/${GRAPH_VERSION}/dialog/oauth?${params.toString()}`,
+      state,
+    };
+  }
+
+  async handleCallback(params: Record<string, string>): Promise<AdapterTokenResult> {
+    this.requireCreds();
+    const code = params.code;
+    const error = params.error;
+    if (error) {
+      throw new CredentialsError('facebook', `OAuth cancelled or denied: ${params.error_reason ?? error}`);
+    }
+    if (!code) {
+      throw new CredentialsError('facebook', 'Missing authorization code in callback.');
+    }
+
+    // Exchange code for a short-lived user access token.
+    const redirectUri = `${this.env.APP_URL ?? ''}/api/v1/auth/facebook/callback`;
+    const tokenUrl = `${GRAPH_BASE}/oauth/access_token`;
+    const tokenRes = await platformFetch('facebook', tokenUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: this.env.FACEBOOK_APP_ID!,
+        redirect_uri: redirectUri,
+        client_secret: this.env.FACEBOOK_APP_SECRET!,
+        code,
+      }),
+    });
+    const tokenData = (await tokenRes.json().catch(() => ({}))) as {
+      access_token?: string;
+      expires_in?: number;
+      error?: string;
+      error_description?: string;
+    };
+    if (tokenData.error) {
+      throw new CredentialsError('facebook', tokenData.error_description ?? tokenData.error, true);
+    }
+    if (!tokenData.access_token) {
+      throw new CredentialsError('facebook', 'No access token returned by Meta.');
+    }
+
+    const userToken = tokenData.access_token;
+    const expiresIn = tokenData.expires_in ?? null;
+
+    // Get the accounts (Pages) this user can manage.
+    const accountsRes = await platformFetch(
+      'facebook',
+      `${GRAPH_BASE}/me/accounts?access_token=${encodeURIComponent(userToken)}&fields=id,name,access_token,category`,
+    );
+    const accountsData = (await accountsRes.json().catch(() => ({}))) as {
+      data?: Array<{
+        id: string;
+        name?: string;
+        access_token?: string;
+        category?: string;
+      }>;
+      error?: unknown;
+    };
+    if (accountsData.error) {
+      throw new CredentialsError('facebook', 'Failed to list Facebook Pages.', true, accountsData.error);
+    }
+    const pages = accountsData.data ?? [];
+    if (pages.length === 0) {
+      throw new CredentialsError(
+        'facebook',
+        'No manageable Facebook Pages found for this account.',
+      );
+    }
+
+    // Connect the first administrable Page. All pages are kept in metadata so
+    // the dashboard can let the user select a different one later.
+    const page = pages[0];
+    const pageAccessToken = page.access_token || userToken;
+
+    return {
+      accessToken: pageAccessToken,
+      refreshToken: null, // Page tokens are long-lived; handled via re-auth
+      expiresInSeconds: expiresIn ?? null,
+      scope: 'pages_show_list,pages_read_engagement,pages_manage_posts',
+      platformAccountId: page.id,
+      platformAccountName: page.name ?? null,
+      metadata: {
+        userAccessToken: userToken,
+        pages: pages.map((p) => ({ id: p.id, name: p.name, category: p.category })),
+        pageAccessToken,
+      },
+    };
+  }
+
+  async publish(input: AdapterPublishInput): Promise<PublishResult> {
+    this.requireCreds();
+    const pageAccessToken = this.resolvePageAccessToken(input.account);
+    const pageId = input.account.platformAccountId;
+
+    const body: string = input.post.body;
+    const link = this.extractLink(input.post.title);
+
+    let mediaId: string | null = null;
+    if (input.media && input.media.length > 0) {
+      // Publish a photo post. Use the public R2 URL so Facebook fetches it.
+      const m = input.media[0];
+      mediaId = await uploadPhotoByUrl(pageId, pageAccessToken, m, body);
+    }
+
+    if (mediaId) {
+      // Photo already posted with caption; done.
+      return okResult('facebook', {
+        platformPostId: mediaId,
+        platformUrl: `https://www.facebook.com/${pageId}/posts/${mediaId}`,
+        rawResponse: { id: mediaId },
+      });
+    }
+
+    // Text / link post to the Page feed.
+    const feedParams: Record<string, string> = {};
+    if (body) feedParams.message = body;
+    if (link) feedParams.link = link;
+    if (!body && !link) {
+      throw new AdapterError('facebook', 'EMPTY_POST', 'Post must contain text, a link, or an image.');
+    }
+
+    const res = await platformFetch(
+      'facebook',
+      `${GRAPH_BASE}/${pageId}/feed`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ ...feedParams, access_token: pageAccessToken }),
+      },
+    );
+    const data = (await res.json().catch(() => ({}))) as { id?: string; error?: unknown };
+    if (data.error) {
+      throw new AdapterError('facebook', 'PUBLISH_ERROR', JSON.stringify(data.error), res.status, false, data.error);
+    }
+    return okResult('facebook', {
+      platformPostId: data.id ?? null,
+      platformUrl: data.id ? `https://www.facebook.com/${pageId}/posts/${data.id}` : null,
+      rawResponse: data,
+    });
+  }
+
+  async validateCredentials(account: SocialAccount): Promise<{ valid: boolean; reason?: string }> {
+    try {
+      const token = this.resolvePageAccessToken(account);
+      const res = await platformFetch(
+        'facebook',
+        `${GRAPH_BASE}/${account.platformAccountId}?fields=id,name&access_token=${encodeURIComponent(token)}`,
+      );
+      return { valid: res.ok, reason: res.ok ? undefined : `HTTP ${res.status}` };
+    } catch (err) {
+      return { valid: false, reason: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Internals                                                        */
+  /* ------------------------------------------------------------------ */
+
+  private resolvePageAccessToken(account: SocialAccount): string {
+    const meta = account.metadata ? (JSON.parse(account.metadata) as Record<string, unknown>) : {};
+    const pageToken = meta.pageAccessToken as string | undefined;
+    return pageToken ?? account.accessTokenEncrypted;
+  }
+
+  private extractLink(maybeLink?: string | null): string | null {
+    if (!maybeLink) return null;
+    try {
+      const u = new URL(maybeLink);
+      return u.protocol === 'http:' || u.protocol === 'https:' ? maybeLink : null;
+    } catch {
+      return null;
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Helpers                                                            */
+/* ------------------------------------------------------------------ */
+
+async function uploadPhotoByUrl(
+  pageId: string,
+  accessToken: string,
+  media: { r2Url?: string | null; filename: string },
+  caption: string,
+): Promise<string | null> {
+  const imageUrl = media.r2Url;
+  if (!imageUrl) {
+    throw new AdapterError('facebook', 'NO_MEDIA_URL', 'Image has no public R2 URL.', undefined, false);
+  }
+  try {
+    const res = await platformFetch(
+      'facebook',
+      `${GRAPH_BASE}/${pageId}/photos`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          url: imageUrl,
+          caption,
+          access_token: accessToken,
+        }),
+      },
+    );
+    const data = (await res.json().catch(() => ({}))) as { id?: string; error?: unknown };
+    if (data.error) {
+      throw new AdapterError('facebook', 'PHOTO_UPLOAD_ERROR', JSON.stringify(data.error), res.status, false, data.error);
+    }
+    return data.id ?? null;
+  } catch (err) {
+    if (err instanceof RateLimitError) throw err;
+    throw new AdapterError('facebook', 'PHOTO_UPLOAD_ERROR', err instanceof Error ? err.message : String(err), undefined, true);
+  }
+}

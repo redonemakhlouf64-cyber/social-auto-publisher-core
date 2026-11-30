@@ -1,0 +1,214 @@
+/**
+ * Shared types for social-auto-publisher-core.
+ * Kept dependency-free so they can be imported by the Worker, tests, and (via
+ * the OpenAPI-style docs) the frontend.
+ */
+
+export type Platform = 'x' | 'facebook' | 'pinterest';
+export const PLATFORMS: Platform[] = ['x', 'facebook', 'pinterest'];
+
+export type PostStatus = 'draft' | 'scheduled' | 'publishing' | 'published' | 'failed' | 'cancelled';
+export const POST_STATUS_VALUES: PostStatus[] = [
+  'draft',
+  'scheduled',
+  'publishing',
+  'published',
+  'failed',
+  'cancelled',
+];
+
+export type JobStatus = 'pending' | 'processing' | 'completed' | 'failed' | 'dlq';
+export const JOB_STATUS_VALUES: JobStatus[] = ['pending', 'processing', 'completed', 'failed', 'dlq'];
+
+export type PublishResult = {
+  platform: Platform;
+  status: 'success' | 'failed';
+  platformPostId?: string | null;
+  platformUrl?: string | null;
+  errorCode?: string | null;
+  errorMessage?: string | null;
+  rawResponse?: string | null;
+  publishedAt?: string | null;
+};
+
+export type SocialAccount = {
+  id: string;
+  userId: string;
+  platform: Platform;
+  platformAccountId: string;
+  platformAccountName?: string | null;
+  accessTokenEncrypted: string;
+  accessTokenExpiresAt?: string | null;
+  refreshTokenEncrypted?: string | null;
+  scope?: string | null;
+  metadata?: string | null; // JSON
+  isActive: boolean;
+  connectedAt: string;
+  updatedAt: string;
+};
+
+export type Post = {
+  id: string;
+  userId: string;
+  title?: string | null;
+  body: string;
+  status: PostStatus;
+  scheduledAt?: string | null;
+  publishedAt?: string | null;
+  timezone?: string | null;
+  language?: string | null;
+  brandVoice?: string | null;
+  mediaIds?: string[]; // JSON array stored as text
+  aiGenerated: boolean;
+  aiPrompt?: string | null;
+  idempotencyKey: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type PostPlatformTarget = {
+  id: string;
+  postId: string;
+  accountId: string;
+  platform: Platform;
+  status: PostStatus;
+  platformPostId?: string | null;
+  platformUrl?: string | null;
+  errorCode?: string | null;
+  errorMessage?: string | null;
+  scheduledAt?: string | null;
+  publishedAt?: string | null;
+  retryCount: number;
+  maxRetries: number;
+  lastAttemptAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type PublishJob = {
+  id: string;
+  postId: string;
+  accountId: string;
+  platform: Platform;
+  status: JobStatus;
+  attempt: number;
+  maxAttempts: number;
+  nextRunAt: string;
+  lockedBy?: string | null;
+  lockedAt?: string | null;
+  lastError?: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type Media = {
+  id: string;
+  userId: string;
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+  r2Key: string;
+  r2Url?: string | null;
+  width?: number | null;
+  height?: number | null;
+  platformVariants?: string | null; // JSON
+  usageCount: number;
+  createdAt: string;
+};
+
+export type Setting = {
+  key: string;
+  value: string;
+  updatedAt: string;
+};
+
+export type AuditLog = {
+  id: string;
+  userId?: string | null;
+  action: string;
+  targetType?: string | null;
+  targetId?: string | null;
+  metadata?: string | null; // JSON
+  ip?: string | null;
+  userAgent?: string | null;
+  createdAt: string;
+};
+
+export type ApiKey = {
+  id: string;
+  name: string;
+  keyHash: string;
+  isActive: boolean;
+  lastUsedAt?: string | null;
+  createdAt: string;
+};
+
+export type Env = {
+  DB: D1Database;
+  MEDIA: R2Bucket;
+  PUBLISH_QUEUE: Queue;
+  // Secrets (set via wrangler secret put / GitHub secrets):
+  TWITTER_CONSUMER_KEY?: string;
+  TWITTER_CONSUMER_SECRET?: string;
+  FACEBOOK_APP_ID?: string;
+  FACEBOOK_APP_SECRET?: string;
+  PINTEREST_APP_ID?: string;
+  PINTEREST_APP_SECRET?: string;
+  OPENAI_API_KEY?: string;
+  ANTHROPIC_API_KEY?: string;
+  GEMINI_API_KEY?: string;
+  SAP_API_KEY?: string;
+  ENCRYPTION_KEY?: string;
+  APP_URL?: string;
+  CRON_SECRET?: string;
+  DEFAULT_TIMEZONE?: string;
+  DEFAULT_LOCALE?: string;
+};
+
+export type AdapterPublishInput = {
+  account: SocialAccount;
+  post: Post;
+  target: PostPlatformTarget;
+  media?: Media[];
+};
+
+export type AdapterConnectResult = {
+  authorizationUrl: string;
+  state: string;
+  codeVerifier?: string;
+};
+
+export type SocialAdapter = {
+  platform: Platform;
+  /** OAuth: build the authorization URL the user is redirected to (async to allow request-token steps). */
+  connect(state: string, codeVerifier?: string): Promise<AdapterConnectResult>;
+  /** OAuth: exchange the callback code/verifier for tokens. */
+  handleCallback(params: Record<string, string>): Promise<AdapterTokenResult>;
+  /** Refresh an expired access token if the platform supports it. */
+  refreshToken?(account: SocialAccount): Promise<AdapterTokenResult>;
+  /** Publish a post to this platform. */
+  publish(input: AdapterPublishInput): Promise<PublishResult>;
+  /** Validate credentials are still usable (best effort). */
+  validateCredentials?(account: SocialAccount): Promise<{ valid: boolean; reason?: string }>;
+};
+
+export type AIProvider = {
+  id: string;
+  name: string;
+  generateText(prompt: string, opts?: AIGenerateOpts): Promise<string>;
+};
+
+export type AIGenerateOpts = {
+  temperature?: number;
+  maxTokens?: number;
+  locale?: string;
+  brandVoice?: string;
+  platform?: Platform;
+};
+
+export type AIEngineResult = {
+  text: string;
+  provider: string;
+  model?: string | null;
+  usage?: Record<string, unknown> | null;
+};

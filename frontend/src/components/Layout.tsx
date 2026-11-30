@@ -1,0 +1,175 @@
+import { useState } from 'react';
+import {
+  LayoutDashboard, Edit3, Calendar, Users, Clock, BarChart, Settings as SettingsIcon,
+  Menu, X, Shield, Globe, Language, LogOut,
+} from 'lucide-react';
+import { t, LOCALE_NAMES, Locale } from '../i18n';
+import { api, setApiKey } from '../api';
+
+type View = 'overview' | 'studio' | 'calendar' | 'accounts' | 'queue' | 'analytics' | 'settings';
+
+type Props = {
+  view: View;
+  setView: (v: View) => void;
+  locale: Locale;
+  setLocale: (l: Locale) => void;
+  setDir: (d: 'ltr' | 'rtl') => void;
+  apiKeySet: boolean;
+  setApiKeySet: (v: boolean) => void;
+};
+
+const ICONS: Record<View, any> = {
+  overview: LayoutDashboard,
+  studio: Edit3,
+  calendar: Calendar,
+  accounts: Users,
+  queue: Clock,
+  analytics: BarChart,
+  settings: SettingsIcon,
+};
+
+const LABELS: Record<View, string> = {
+  overview: 'overview',
+  studio: 'contentStudio',
+  calendar: 'calendar',
+  accounts: 'accounts',
+  queue: 'queue',
+  analytics: 'analytics',
+  settings: 'settings',
+};
+
+export default function Layout({
+  view,
+  setView,
+  locale,
+  setLocale,
+  setDir,
+  apiKeySet,
+  setApiKeySet,
+}: Props) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const handleLocale = (l: Locale) => {
+    setLocale(l);
+    setDir(l === 'ar' ? 'rtl' : 'ltr');
+  };
+
+  return (
+    <div className="flex h-screen flex-col lg:flex-row overflow-hidden">
+      {/* Sidebar */}
+      <aside
+        className={`fixed inset-y-0 left-0 z-20 w-64 bg-white border-r border-gray-200 transform transition-transform duration-200 lg:relative lg:translate-x-0 ${
+          menuOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+        dir={locale === 'ar' ? 'rtl' : 'ltr'}
+      >
+        <div className="flex h-16 items-center justify-between px-4 border-b border-gray-200">
+          <span className="font-semibold text-gray-900">SAP</span>
+          <button
+            onClick={() => setMenuOpen(false)}
+            className="lg:hidden p-1 rounded-md text-gray-400 hover:bg-gray-100"
+            aria-label="Close menu"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+        <nav className="px-2 space-y-1">
+          {Object.entries(LABELS).map(([key, labelKey]) => (
+            <button
+              key={key}
+              onClick={() => setView(key as View)}
+              className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition ${
+                view === key
+                  ? 'bg-blue-600 text-white'
+                  : 'text-gray-600 hover:bg-gray-100'
+              }`}
+            >
+              <ICONS[key as View] className="h-5 w-5" />
+              {t(locale, labelKey)}
+            </button>
+          ))}
+        </nav>
+        <div className="mt-auto p-4 border-t border-gray-200">
+          <div className="text-xs text-gray-500 mb-3">{t(locale, 'language')}</div>
+          <div className="space-y-1">
+            {(['en', 'ar', 'fr', 'de'] as Locale[]).map((l) => (
+              <button
+                key={l}
+                onClick={() => handleLocale(l)}
+                className={`w-full flex items-center justify-between px-2 py-1.5 text-sm rounded ${
+                  locale === l ? 'bg-blue-50 text-blue-700 font-medium' : 'text-gray-600 hover:bg-gray-100'
+                }`}
+              >
+                <span>{LOCALE_NAMES[l]}</span>
+                {locale === l && <span className="text-xs bg-blue-100 text-blue-700 px-1.5 rounded">✓</span>}
+              </button>
+            ))}
+          </div>
+          <button
+            onClick={() => setSettingsOpen(true)}
+            className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-gray-600 hover:bg-gray-100"
+          >
+            <SettingsIcon className="h-5 w-5" />
+            {t(locale, 'settings')}
+          </button>
+        </div>
+      </aside>
+
+      {/* Sidebar backdrop (mobile) */}
+      {!menuOpen ? null : (
+        <div className="lg:hidden fixed inset-0 z-10 bg-black/40" onClick={() => setMenuOpen(false)} />
+      )}
+
+      {/* Mobile menu button */}
+      <div className="lg:hidden flex items-center justify-between border-b border-gray-200 bg-white px-4 py-3">
+        <button
+          onClick={() => setMenuOpen(true)}
+          className="p-2 rounded-md text-gray-600 hover:bg-gray-100"
+          aria-label="Open menu"
+        >
+          <Menu className="h-5 w-5" />
+        </button>
+        <span className="font-semibold text-gray-900">SAP</span>
+      </div>
+
+      {/* Main content area shell */}
+      <div className="flex-1 overflow-y-auto bg-gray-50">
+        {/* Top bar */}
+        <header className="sticky top-0 z-10 bg-white/80 backdrop-blur border-b border-gray-200 px-4 py-3 flex items-center justify-between">
+          <div className="flex items-center gap-4">
+            <span className="font-bold text-gray-900">{t(locale, 'appName')}</span>
+            <span className="text-xs text-gray-500">· v1.0.0</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setSettingsOpen(true)}
+              className="p-2 rounded-md text-gray-600 hover:bg-gray-100 lg:hidden"
+              aria-label="Settings"
+            >
+              <SettingsIcon className="h-5 w-5" />
+            </button>
+            <div className="hidden lg:flex items-center gap-2 px-3 py-1.5 bg-white border border-gray-200 rounded-md">
+              <span className="text-xs text-gray-500">{t(locale, 'apiKey')}:</span>
+              <input
+                type="password"
+                placeholder="••••••••"
+                className="w-32 text-xs border border-gray-300 rounded px-2 py-1 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                value={api.getApiKey() ?? ''}
+                onChange={(e) => {
+                  setApiKey(e.target.value);
+                  setApiKeySet(Boolean(e.target.value));
+                }}
+              />
+              {apiKeySet ? (
+                <span className="text-xs text-green-600 flex items-center gap-1"><Shield className="h-3 w-3" /> set</span>
+              ) : (
+                <span className="text-xs text-red-600">{t(locale, 'error')}</span>
+              )}
+            </div>
+          </div>
+        </header>
+      </div>
+    </div>
+  );
+}
