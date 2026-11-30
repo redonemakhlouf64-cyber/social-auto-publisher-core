@@ -178,7 +178,7 @@ Locales: English (default), Arabic (RTL), French, German.
 
 ## Deployment status
 
-- GitHub repository: ✅ `https://github.com/redonemakhlouf64-cyber/social-auto-publisher-core`
+- GitHub repository: ✅ `https://github.com/redonemakhlouf64-cyber/social-auto-publisher-core` (pushed, `main` branch)
 - Code committed & organized: ✅
 - Backend builds/typechecks: in progress (wrangler unavailable on this Android host)
 - Frontend builds: in progress
