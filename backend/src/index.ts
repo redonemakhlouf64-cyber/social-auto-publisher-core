@@ -42,12 +42,17 @@ export default {
       return createV1Router().handle(request, { params: {} });
     }
 
-    // Root — return a tiny JSON landing page (dashboard is a separate frontend)
+    // Serve the built React dashboard for non-API requests.
+    if (env.ASSETS) {
+      return env.ASSETS.fetch(request);
+    }
+
     return new Response(
       JSON.stringify({
         service: 'social-auto-publisher-core',
         version: '1.0.0',
         endpoints: { api: '/api/v1', health: '/health' },
+        dashboard: 'Build frontend/ and configure the ASSETS binding to serve the dashboard.',
       }),
       { headers: { 'Content-Type': 'application/json' } },
     );
