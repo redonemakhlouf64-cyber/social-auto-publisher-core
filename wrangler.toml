@@ -1,51 +1,32 @@
 # social-auto-publisher-core — Cloudflare Workers configuration
-# Deploy with: wrangler deploy
-# Secrets (never in this file): wrangler secret put <NAME>
+# Deploy from repository root with: wrangler deploy --config ./wrangler.toml
+# Secrets must be configured with Wrangler or Cloudflare Dashboard; never commit them.
 
 name = "social-auto-publisher-core"
 main = "backend/src/index.ts"
 compatibility_date = "2026-11-30"
 compatibility_flags = ["nodejs_compat"]
 
-# ── D1 database ──────────────────────────────────────────────────────────────
-# Create the database first:
-#   wrangler d1 create social-auto-publisher-core
-# Then set the returned database_id below.
+# D1 database and migration directory
 [[d1_databases]]
 binding = "DB"
 database_name = "social-auto-publisher-core"
-database_id = ""
+database_id = "26e76cd2-a075-4867-a66e-69aa0afcdd43"
+migrations_dir = "backend/migrations"
 
-# Apply migrations from this directory:
-[[migrations]]
-tag = "v1_initial"
-file = "backend/migrations/0001_initial.sql"
-
-# ── R2 bucket (media storage) ────────────────────────────────────────────────
-# Create the bucket first:
-#   wrangler r2 bucket create social-auto-publisher-core-media
+# R2 media storage. Enable R2 in the Cloudflare Dashboard, then create this bucket.
 [[r2_buckets]]
 binding = "MEDIA"
 bucket_name = "social-auto-publisher-core-media"
 
-# ── Queues (background publishing) ───────────────────────────────────────────
-# Create the queue first:
-#   wrangler queue create social-publish-queue
-[[queues]]
+# Background publishing queue
+[[queues.producers]]
 binding = "PUBLISH_QUEUE"
 queue = "social-publish-queue"
-max_batch_size = 10
-max_batch_timeout = 5
 
-# ── Cron Triggers (scheduling engine) ────────────────────────────────────────
-# Runs the due-scheduled-posts publisher every 5 minutes.
-[[triggers]]
+# Cron scheduler: inspect due jobs every five minutes.
+[triggers]
 crons = ["*/5 * * * *"]
 
-# ── Observability ────────────────────────────────────────────────────────────
 [observability]
 enabled = true
-
-# NOTE: wrangler (workerd) is not compiled for Android arm64, so `wrangler dev`
-# / `wrangler deploy` cannot run in this development environment. Deploy from a
-# Linux/macOS/Windows machine or via GitHub Actions (.github/workflows/deploy.yml).
