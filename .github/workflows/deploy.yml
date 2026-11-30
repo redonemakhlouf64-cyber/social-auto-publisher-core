@@ -25,6 +25,14 @@ jobs:
           npm run typecheck
           npm run lint
           npm test
+      - name: Build dashboard assets
+        working-directory: ./frontend
+        run: |
+          npm install --no-audit --no-fund
+          npm run typecheck
+          npm run lint
+          npm test
+          npm run build
       - name: Deploy Worker
         # wrangler.toml is in the repository root, not ./backend.
         run: wrangler deploy --config ./wrangler.toml --minify
