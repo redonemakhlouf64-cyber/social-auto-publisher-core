@@ -36,3 +36,8 @@ crons = ["*/5 * * * *"]
 
 [observability]
 enabled = true
+
+# Serve the Vite-built dashboard from the same Worker origin.
+[assets]
+directory = "./frontend/dist"
+binding = "ASSETS"
