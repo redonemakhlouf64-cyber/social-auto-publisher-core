@@ -147,6 +147,7 @@ export type Env = {
   DB: D1Database;
   MEDIA: R2Bucket;
   PUBLISH_QUEUE: Queue;
+  ASSETS?: Fetcher;
   // Secrets (set via wrangler secret put / GitHub secrets):
   TWITTER_CONSUMER_KEY?: string;
   TWITTER_CONSUMER_SECRET?: string;
