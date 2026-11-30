@@ -24,6 +24,12 @@ bucket_name = "social-auto-publisher-core-media"
 binding = "PUBLISH_QUEUE"
 queue = "social-publish-queue"
 
+[[queues.consumers]]
+queue = "social-publish-queue"
+max_batch_size = 10
+max_batch_timeout = 5
+max_retries = 5
+
 # Cron scheduler: inspect due jobs every five minutes.
 [triggers]
 crons = ["*/5 * * * *"]
