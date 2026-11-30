@@ -3,7 +3,8 @@
  * credentials from environment variables / bindings.
  */
 
-import type { SocialAdapter, Platform, Env } from '../types';
+import type { SocialAdapter, Platform, Env, AdapterConnectResult } from '../types';
+import { PLATFORMS } from '../types';
 import { XAdapter } from './x';
 import { FacebookAdapter } from './facebook';
 import { PinterestAdapter } from './pinterest';
@@ -23,17 +24,18 @@ export class AdapterRegistry {
   }
 
   private requireConfigured(platform: Platform): void {
-    const c = this.platformCreds[platform];
-    if (!c.key || !c.secret) {
+    const credentials = this.platformCreds[platform];
+    if (!credentials.key || !credentials.secret) {
       throw new NotConfiguredError(platform);
     }
   }
 
   get(platform: Platform): SocialAdapter {
-    if (this.adapters.has(platform)) {
-      return this.adapters.get(platform)!;
-    }
+    const existing = this.adapters.get(platform);
+    if (existing) return existing;
+
     this.requireConfigured(platform);
+
     let adapter: SocialAdapter;
     switch (platform) {
       case 'x':
@@ -48,6 +50,7 @@ export class AdapterRegistry {
       default:
         throw new NotConfiguredError(platform, `Unknown platform ${platform}`);
     }
+
     this.adapters.set(platform, adapter);
     return adapter;
   }
@@ -55,17 +58,13 @@ export class AdapterRegistry {
   async connect(platform: Platform, state: string): Promise<AdapterConnectResult> {
     return this.get(platform).connect(state);
   }
-  }
 
   has(platform: Platform): boolean {
-    const c = this.platformCreds[platform];
-    return Boolean(c.key && c.secret);
+    const credentials = this.platformCreds[platform];
+    return Boolean(credentials.key && credentials.secret);
   }
 
   configuredPlatforms(): Platform[] {
-    return PLATFORMS_FILTER.filter((p) => this.has(p));
+    return PLATFORMS.filter((platform) => this.has(platform));
   }
 }
-
-import { PLATFORMS } from '../types';
-const PLATFORMS_FILTER: Platform[] = PLATFORMS;
