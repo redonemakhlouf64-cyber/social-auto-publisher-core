@@ -180,10 +180,10 @@ Locales: English (default), Arabic (RTL), French, German.
 
 - GitHub repository: ✅ `https://github.com/redonemakhlouf64-cyber/social-auto-publisher-core` (pushed, `main` branch)
 - Code committed & organized: ✅
-- Backend builds/typechecks: in progress (wrangler unavailable on this Android host)
-- Frontend builds: in progress
-- Database migrations: ✅ ready (`backend/migrations/0001_initial.sql`)
-- Cloudflare configuration: ✅ `wrangler.toml` valid (dry-run cannot execute on Android)
+- Backend checks: ✅ typecheck, lint, 36/36 tests passing in CI
+- Frontend checks: ✅ typecheck, lint, 6/6 tests, production build passing in CI
+- Database migrations: ✅ ready (`backend/migrations/0001_initial.sql`); applied automatically by the deploy workflow
+- Cloudflare configuration: ✅ `wrangler.toml` (D1, R2, Queues, Cron, assets binding)
 - API documentation: ✅ (this README + inline OpenAPI-style docs)
 - Tests: ✅ written (vitest, mock adapters)
 - X adapter: ✅ implemented
@@ -192,14 +192,21 @@ Locales: English (default), Arabic (RTL), French, German.
 - AI integration: ✅ implemented
 - Scheduling: ✅ implemented
 - Security: ✅ implemented (encryption, OAuth state, auth, rate limiting, audit logs)
-- Deployment verified: ⚠️ blocked — `wrangler` unsupported on Android arm64; deploy via GitHub Actions or another host
+- Deployment verified: ⏳ not yet — CI is green, but `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` are not configured. Follow [DEPLOYMENT.md](./DEPLOYMENT.md).
+
+## Deployment
+
+See [DEPLOYMENT.md](./DEPLOYMENT.md) for the complete runbook: Cloudflare API
+token, GitHub Secrets, Worker runtime secrets, OAuth callback URLs, remote D1
+migrations, and post-deploy verification.
 
 ## Remaining blockers
 
-1. **wrangler on Android arm64:** `workerd` is not compiled for Android arm64, so `wrangler dev`/`deploy` cannot run locally. Deploy from a Linux/macOS/Windows machine or through GitHub Actions Linux runners.
-2. **OAuth credentials:** You must create your own X, Meta (Facebook Pages), and Pinterest developer apps and set `TWITTER_CONSUMER_KEY/SECRET`, `FACEBOOK_APP_ID/SECRET`, `PINTEREST_APP_ID/SECRET`, plus callback URLs.
-3. **AI provider key:** Set at least one of `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`. Without one, `/api/v1/ai/*` returns a clear "no provider configured" error rather than faking generation.
-4. **Meta/Pinterest app review:** Some Facebook Pages and Pinterest permissions require app review before publishing to accounts other than your own. Adapters handle permission errors and expired tokens gracefully.
+1. **Cloudflare deployment secrets:** `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` must be added as GitHub Actions secrets (see [DEPLOYMENT.md](./DEPLOYMENT.md)).
+2. **wrangler on Android arm64:** `workerd` is not compiled for Android arm64, so `wrangler dev`/`deploy` cannot run locally. Deploy from a Linux/macOS/Windows machine or through GitHub Actions Linux runners.
+3. **OAuth credentials:** You must create your own X, Meta (Facebook Pages), and Pinterest developer apps and set `TWITTER_CONSUMER_KEY/SECRET`, `FACEBOOK_APP_ID/SECRET`, `PINTEREST_APP_ID/SECRET`, plus callback URLs.
+4. **AI provider key:** Set at least one of `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`. Without one, `/api/v1/ai/*` returns a clear "no provider configured" error rather than faking generation.
+5. **Meta/Pinterest app review:** Some Facebook Pages and Pinterest permissions require app review before publishing to accounts other than your own. Adapters handle permission errors and expired tokens gracefully.
 
 ## Exact next steps for connecting social accounts
 
