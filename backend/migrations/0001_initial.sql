@@ -8,14 +8,14 @@ CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
   email TEXT UNIQUE,
   role TEXT NOT NULL DEFAULT 'owner',
-  created_at TEXT NOT NULL DEFAULT datetime('now')
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 -- Settings (key/value store for timezone, language, preferences)
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL,
-  updated_at TEXT NOT NULL DEFAULT datetime('now')
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 -- API keys (hashed) for REST API authentication
@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS api_keys (
   key_hash TEXT NOT NULL UNIQUE,
   is_active INTEGER NOT NULL DEFAULT 1,
   last_used_at TEXT,
-  created_at TEXT NOT NULL DEFAULT datetime('now')
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 -- Social accounts (OAuth tokens encrypted at rest)
@@ -41,8 +41,8 @@ CREATE TABLE IF NOT EXISTS social_accounts (
   scope TEXT,
   metadata TEXT, -- JSON
   is_active INTEGER NOT NULL DEFAULT 1,
-  connected_at TEXT NOT NULL DEFAULT datetime('now'),
-  updated_at TEXT NOT NULL DEFAULT datetime('now')
+  connected_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_social_accounts_user_platform ON social_accounts(user_id, platform);
@@ -63,8 +63,8 @@ CREATE TABLE IF NOT EXISTS posts (
   ai_generated INTEGER NOT NULL DEFAULT 0,
   ai_prompt TEXT,
   idempotency_key TEXT NOT NULL UNIQUE,
-  created_at TEXT NOT NULL DEFAULT datetime('now'),
-  updated_at TEXT NOT NULL DEFAULT datetime('now')
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_posts_user_status ON posts(user_id, status);
@@ -86,8 +86,8 @@ CREATE TABLE IF NOT EXISTS post_platform_targets (
   retry_count INTEGER NOT NULL DEFAULT 0,
   max_retries INTEGER NOT NULL DEFAULT 5,
   last_attempt_at TEXT,
-  created_at TEXT NOT NULL DEFAULT datetime('now'),
-  updated_at TEXT NOT NULL DEFAULT datetime('now')
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_targets_post ON post_platform_targets(post_id);
@@ -106,8 +106,8 @@ CREATE TABLE IF NOT EXISTS publish_jobs (
   locked_by TEXT,
   locked_at TEXT,
   last_error TEXT,
-  created_at TEXT NOT NULL DEFAULT datetime('now'),
-  updated_at TEXT NOT NULL DEFAULT datetime('now')
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_jobs_due ON publish_jobs(status, next_run_at);
@@ -124,7 +124,7 @@ CREATE TABLE IF NOT EXISTS publish_logs (
   platform_url TEXT,
   error_code TEXT,
   error_message TEXT,
-  created_at TEXT NOT NULL DEFAULT datetime('now')
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_logs_post ON publish_logs(post_id);
@@ -143,7 +143,7 @@ CREATE TABLE IF NOT EXISTS media (
   height INTEGER,
   platform_variants TEXT, -- JSON
   usage_count INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT datetime('now')
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_media_user ON media(user_id);
@@ -158,7 +158,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   metadata TEXT, -- JSON
   ip TEXT,
   user_agent TEXT,
-  created_at TEXT NOT NULL DEFAULT datetime('now')
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_audit_created_at ON audit_logs(created_at);

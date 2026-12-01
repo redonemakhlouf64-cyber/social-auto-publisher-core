@@ -4,6 +4,15 @@ on:
   # Deployment is manual. It only runs after CI is green and the Cloudflare
   # credentials have been added as GitHub Actions secrets.
   workflow_dispatch:
+    inputs:
+      skip_migrations:
+        description: "Skip remote D1 migrations (use when migrations were applied out-of-band)"
+        type: boolean
+        default: false
+      workers_only:
+        description: "Only verify Workers scope (use when D1/R2/Queues are managed out-of-band)"
+        type: boolean
+        default: false
 
 concurrency:
   group: deploy-production
@@ -36,7 +45,7 @@ jobs:
           [ "$missing" -eq 0 ] || exit 1
           echo "Cloudflare deployment credentials are present."
 
-          # Verify the token actually has every service scope this deployment
+          # Verify the token actually has the service scopes this deployment
           # needs. Without this, failures surface later as misleading D1 errors.
           failed=0
           base="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
@@ -55,10 +64,14 @@ jobs:
             fi
             rm -f "$body"
           }
-          check "D1" "$base/d1/database?per_page=1"
-          check "Workers R2 Storage" "$base/r2/buckets"
-          check "Queues" "$base/queues?per_page=1"
-          check "Workers Scripts" "$base/workers/scripts"
+          if [ "${{ inputs.workers_only }}" = "true" ]; then
+            check "Workers Scripts" "$base/workers/scripts"
+          else
+            check "D1" "$base/d1/database?per_page=1"
+            check "Workers R2 Storage" "$base/r2/buckets"
+            check "Queues" "$base/queues?per_page=1"
+            check "Workers Scripts" "$base/workers/scripts"
+          fi
           [ "$failed" -eq 0 ] || exit 1
           echo "Cloudflare token service permissions verified."
 
@@ -86,6 +99,7 @@ jobs:
           npm run build
 
       - name: Apply D1 migrations (remote)
+        if: ${{ inputs.skip_migrations != true }}
         # Idempotent: Wrangler records applied migrations in d1_migrations and
         # only runs the ones that are still pending.
         run: wrangler d1 migrations apply social-auto-publisher-core --remote --config ./wrangler.toml
@@ -101,6 +115,54 @@ jobs:
             echo "url=$url" >> "$GITHUB_OUTPUT"
             echo "### Deployed to $url" >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      - name: Sync Worker runtime secrets
+        # Values come from GitHub Secrets and are never echoed. Required
+        # application secrets must exist; platform/AI credentials are optional
+        # so deployments work for any subset of integrations.
+        env:
+          SAP_API_KEY: ${{ secrets.SAP_API_KEY }}
+          ENCRYPTION_KEY: ${{ secrets.ENCRYPTION_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TWITTER_CONSUMER_KEY: ${{ secrets.TWITTER_CONSUMER_KEY }}
+          TWITTER_CONSUMER_SECRET: ${{ secrets.TWITTER_CONSUMER_SECRET }}
+          FACEBOOK_APP_ID: ${{ secrets.FACEBOOK_APP_ID }}
+          FACEBOOK_APP_SECRET: ${{ secrets.FACEBOOK_APP_SECRET }}
+          PINTEREST_APP_ID: ${{ secrets.PINTEREST_APP_ID }}
+          PINTEREST_APP_SECRET: ${{ secrets.PINTEREST_APP_SECRET }}
+          DEFAULT_AI_PROVIDER: ${{ secrets.DEFAULT_AI_PROVIDER }}
+          DEFAULT_AI_MODEL: ${{ secrets.DEFAULT_AI_MODEL }}
+          APP_URL_SECRET: ${{ secrets.APP_URL }}
+          DEPLOY_URL: ${{ steps.deploy.outputs.url }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SAP_API_KEY:-}" ]; then echo "::error::SAP_API_KEY GitHub secret is required."; exit 1; fi
+          if [ -z "${ENCRYPTION_KEY:-}" ]; then echo "::error::ENCRYPTION_KEY GitHub secret is required."; exit 1; fi
+
+          put() {
+            name="$1"; value="${2-}"
+            if [ -n "$value" ]; then
+              printf '%s' "$value" | wrangler secret put "$name" --config ./wrangler.toml >/dev/null
+              echo "Configured Worker secret: $name"
+            fi
+          }
+
+          put SAP_API_KEY "$SAP_API_KEY"
+          put ENCRYPTION_KEY "$ENCRYPTION_KEY"
+          put APP_URL "${APP_URL_SECRET:-$DEPLOY_URL}"
+          put OPENAI_API_KEY "${OPENAI_API_KEY:-}"
+          put ANTHROPIC_API_KEY "${ANTHROPIC_API_KEY:-}"
+          put GEMINI_API_KEY "${GEMINI_API_KEY:-}"
+          put TWITTER_CONSUMER_KEY "${TWITTER_CONSUMER_KEY:-}"
+          put TWITTER_CONSUMER_SECRET "${TWITTER_CONSUMER_SECRET:-}"
+          put FACEBOOK_APP_ID "${FACEBOOK_APP_ID:-}"
+          put FACEBOOK_APP_SECRET "${FACEBOOK_APP_SECRET:-}"
+          put PINTEREST_APP_ID "${PINTEREST_APP_ID:-}"
+          put PINTEREST_APP_SECRET "${PINTEREST_APP_SECRET:-}"
+          put DEFAULT_AI_PROVIDER "${DEFAULT_AI_PROVIDER:-}"
+          put DEFAULT_AI_MODEL "${DEFAULT_AI_MODEL:-}"
 
       - name: Smoke test deployed API
         if: steps.deploy.outputs.url != ''
