@@ -48,8 +48,10 @@ without printing them.
 ## 4. Create the Worker runtime secrets
 
 These are read by the Worker at runtime. They are **not** the Cloudflare API
-token. Set them once from a machine with Wrangler access (or via the Cloudflare
-dashboard → Worker → Settings → Variables and Secrets):
+token. The Worker must already exist before `wrangler secret put` works, so do
+the first deploy in step 6 first, then come back here. Set them from a machine
+with Wrangler access (or via the Cloudflare dashboard → Worker → Settings →
+Variables and Secrets):
 
 ```bash
 # Required
@@ -125,10 +127,11 @@ paths there.
    - `gh workflow run deploy.yml`
 2. The workflow applies pending D1 migrations, deploys the Worker and the built
    dashboard, then prints the deployed URL and smoke-tests `/api/v1/health`.
-3. Copy the URL from the run summary, then set it:
-   `wrangler secret put APP_URL`
-4. Re-run the deploy workflow so the Worker picks up `APP_URL`.
-5. Register the OAuth callbacks from step 5.
+3. Copy the URL from the run summary, then set the runtime secrets from step 4,
+   including `APP_URL` = that URL (workers.dev URL or your custom domain).
+   `wrangler secret put` updates the running Worker immediately; a redeploy is
+   not required, though re-running the workflow is harmless.
+4. Register the OAuth callbacks from step 5.
 
 Alternatively, attach a custom domain to the Worker first and set `APP_URL` to
 it before the first deploy.
