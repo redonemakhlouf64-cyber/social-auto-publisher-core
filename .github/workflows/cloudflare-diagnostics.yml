@@ -1,0 +1,64 @@
+name: Cloudflare Diagnostics
+
+# Read-only diagnostics for deployment credentials and resources.
+# Never prints the API token. Safe to run manually.
+on:
+  workflow_dispatch:
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Token verify
+        run: |
+          echo "## Token verification"
+          curl -sS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            https://api.cloudflare.com/client/v4/user/tokens/verify \
+            | jq '{success, errors, result: (.result | if . then {status} else null end)}'
+
+      - name: Accounts visible to token
+        run: |
+          echo "## Accounts visible to this token"
+          curl -sS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts?per_page=50" \
+            | jq '{success, errors, accounts: [.result[]? | {id, name}]}'
+
+      - name: Configured account access
+        run: |
+          echo "## Access to the configured CLOUDFLARE_ACCOUNT_ID"
+          code=$(curl -sS -o /tmp/account.json -w '%{http_code}' \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID")
+          echo "HTTP status: $code"
+          jq '{success, errors, result: (.result | if . then {id, name} else null end)}' /tmp/account.json
+
+      - name: D1 databases
+        run: |
+          echo "## D1 databases in configured account"
+          curl -sS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/d1/database?per_page=50" \
+            | jq '{success, errors, databases: [.result[]? | {uuid, name}]}'
+
+      - name: R2 buckets
+        run: |
+          echo "## R2 buckets in configured account"
+          curl -sS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/r2/buckets" \
+            | jq '{success, errors, buckets: [.result.buckets[]? | {name}]}'
+
+      - name: Queues
+        run: |
+          echo "## Queues in configured account"
+          curl -sS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/queues?per_page=50" \
+            | jq '{success, errors, queues: [.result[]? | {queue_name}]}'
+
+      - name: Workers scripts
+        run: |
+          echo "## Workers in configured account"
+          curl -sS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts" \
+            | jq '{success, errors, scripts: [.result[]? | {id}]}'
