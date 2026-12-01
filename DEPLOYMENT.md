@@ -186,6 +186,24 @@ Then verify manually:
 - **Publishing:** create and schedule a test post, wait for the cron/queue
   cycle, and confirm the target becomes `published` in **Analytics/Queue**.
 
+## Troubleshooting deployment errors
+
+The deploy workflow now checks service scopes before doing anything. If it
+fails during the preflight, edit the API token in the Cloudflare dashboard and
+add the missing account permissions.
+
+| Error | Missing permission |
+|---|---|
+| `A request to the Cloudflare API (/accounts/***/d1/database/...) failed` with `code: 7403` | **D1: Edit** |
+| `Authentication error` when listing D1 databases | **D1: Edit** (or Read) |
+| `Authentication error` when listing R2 buckets | **Workers R2 Storage: Edit** |
+| `Authentication error` when listing queues | **Queues: Edit** |
+| `Unauthorized to access requested resource` (`code: 9109`) when reading the account | **Account Settings: Read** (optional for deploy, useful for diagnostics) |
+
+After updating the token, update the `CLOUDFLARE_API_TOKEN` GitHub secret and
+re-run **Deploy to Cloudflare**. The token value is never printed by the
+workflow or the diagnostics workflow.
+
 ## 9. Current outstanding items
 
 - [ ] Add `CLOUDFLARE_API_TOKEN` to GitHub Actions secrets.

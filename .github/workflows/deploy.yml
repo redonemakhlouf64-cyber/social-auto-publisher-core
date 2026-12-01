@@ -36,6 +36,32 @@ jobs:
           [ "$missing" -eq 0 ] || exit 1
           echo "Cloudflare deployment credentials are present."
 
+          # Verify the token actually has every service scope this deployment
+          # needs. Without this, failures surface later as misleading D1 errors.
+          failed=0
+          base="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          check() {
+            name="$1"; url="$2"
+            body="$(mktemp)"
+            code="$(curl -sS -o "$body" -w '%{http_code}' \
+              -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$url")"
+            ok="$(jq -r '.success // false' "$body" 2>/dev/null || echo false)"
+            if [ "$code" != "200" ] || [ "$ok" != "true" ]; then
+              msg="$(jq -r '.errors[0].message // "request failed"' "$body" 2>/dev/null || echo "request failed")"
+              echo "::error::CLOUDFLARE_API_TOKEN cannot access $name (HTTP $code: $msg). Grant this permission to the token."
+              failed=1
+            else
+              echo "$name access: OK"
+            fi
+            rm -f "$body"
+          }
+          check "D1" "$base/d1/database?per_page=1"
+          check "Workers R2 Storage" "$base/r2/buckets"
+          check "Queues" "$base/queues?per_page=1"
+          check "Workers Scripts" "$base/workers/scripts"
+          [ "$failed" -eq 0 ] || exit 1
+          echo "Cloudflare token service permissions verified."
+
       - name: Install Wrangler
         run: npm install --global wrangler
 
