@@ -13,11 +13,6 @@ const LOCALE_LABEL: Record<Locale, string> = {
   de: 'German',
 };
 
-function localeName(locale?: string | null): Locale {
-  const l = (locale ?? 'en') as Locale;
-  return LOCALE_LABEL[l] ? l : 'en';
-}
-
 /** System instruction emphasising brand voice and platform differentiation. */
 export function systemPrompt(locale: Locale, brandVoice?: string | null): string {
   const voice = brandVoice ? `\nBrand voice: ${brandVoice}` : '';

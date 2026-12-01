@@ -79,7 +79,7 @@ export default function Analytics({ locale }: { locale: Locale }) {
                     <td className="px-4 py-2">{b.cnt}</td>
                   </tr>
                 ))}
-                {!byPlatform.length && <tr><td colSpan="3" className="px-4 py-6 text-center text-gray-500">No data.</td></tr>}
+                {!byPlatform.length && <tr><td colSpan={3} className="px-4 py-6 text-center text-gray-500">No data.</td></tr>}
               </tbody>
             </table>
           </div>
@@ -108,7 +108,7 @@ export default function Analytics({ locale }: { locale: Locale }) {
                     <td className="px-4 py-2 text-gray-600 text-xs">{new Date(r.created_at).toLocaleString()}</td>
                   </tr>
                 ))}
-                {!recent.length && <tr><td colSpan="4" className="px-4 py-6 text-center text-gray-500">No activity.</td></tr>}
+                {!recent.length && <tr><td colSpan={4} className="px-4 py-6 text-center text-gray-500">No activity.</td></tr>}
               </tbody>
             </table>
           </div>

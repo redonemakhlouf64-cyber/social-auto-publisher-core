@@ -3,14 +3,16 @@
  * Endpoint: https://api.anthropic.com/v1/messages
  */
 
-import type { AIGenerateOpts } from '../../../types';
+import type { AIGenerateOpts } from '../../types';
 import { BaseAIProvider, AIProviderError, NotConfiguredProviderError } from './base';
 
 export class AnthropicProvider extends BaseAIProvider {
   readonly id = 'anthropic';
   readonly name = 'Anthropic';
 
-  constructor(private readonly apiKey?: string, private readonly baseUrl = 'https://api.anthropic.com/v1') {}
+  constructor(private readonly apiKey?: string, private readonly baseUrl = 'https://api.anthropic.com/v1') {
+    super();
+  }
 
   async generateText(prompt: string, opts?: AIGenerateOpts): Promise<string> {
     if (!this.apiKey) throw new NotConfiguredProviderError(this.id);

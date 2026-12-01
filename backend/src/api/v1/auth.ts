@@ -4,12 +4,13 @@
  * Redirects back to the dashboard with success/failure.
  */
 
+import type { Env } from '../../types';
 import { Router } from './router';
 import { AdapterRegistry } from '../../adapters/registry';
 import { AccountService } from '../../services/accounts';
 import { Database } from '../../db';
 
-export function authRoutes(env: { ENCRYPTION_KEY?: string; APP_URL?: string; [key: string]: unknown }) {
+export function authRoutes(env: Env) {
   const encSecret = env.ENCRYPTION_KEY ?? '';
   const appUrl = env.APP_URL ?? 'http://localhost:8788';
   const r = new Router();

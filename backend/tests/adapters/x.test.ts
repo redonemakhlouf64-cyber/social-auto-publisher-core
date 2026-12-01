@@ -2,24 +2,21 @@
  * X / Twitter adapter tests with mocked fetch (no real API calls).
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import { XAdapter } from '../../src/adapters/x';
 import { NotConfiguredError } from '../../src/adapters/base';
 
-const origFetch = global.fetch;
-let fetchMock: ((input: any, init?: any) => Promise<Response>) | null = null;
+const origFetch = globalThis.fetch;
 
 function mockFetch(handler: (url: string, init?: any) => Promise<Response>) {
-  fetchMock = handler;
-  global.fetch = async (input: any, init?: any) => {
+  globalThis.fetch = async (input: any, init?: any) => {
     const url = typeof input === 'string' ? input : String(input.url ?? input);
     return handler(url, init);
   };
 }
 
 afterEach(() => {
-  global.fetch = origFetch;
-  fetchMock = null;
+  globalThis.fetch = origFetch;
 });
 
 function envWithCreds() {
@@ -27,14 +24,14 @@ function envWithCreds() {
 }
 
 describe('XAdapter', () => {
-  it('throws NotConfiguredError when credentials are missing', () => {
+  it('throws NotConfiguredError when credentials are missing', async () => {
     const a = new XAdapter({} as any);
-    expect(() => a.connect('state')).toThrow(NotConfiguredError);
+    await expect(a.connect('state')).rejects.toThrow(NotConfiguredError);
   });
 
   it('connect returns an authorization URL with the callback', async () => {
     const a = new XAdapter(envWithCreds());
-    mockFetch(async (url, init) => {
+    mockFetch(async (url, _init) => {
       if (url.includes('/oauth/request_token')) {
         return new Response('oauth_token=reqtok123&oauth_token_secret=reqsecret&callback_confirmed=true', { status: 200, headers: { 'content-type': 'text/plain' } });
       }
@@ -60,8 +57,9 @@ describe('XAdapter', () => {
         return new Response(JSON.stringify({ media_id_string: '1600000000000000000' }), { status: 200 });
       }
       if (url.includes('/tweets.json')) {
-        expect(init.body).toContain('text=');
-        expect(init.body).toContain('media_ids=');
+        const bodyStr = String(init.body);
+        expect(bodyStr).toContain('text=');
+        expect(bodyStr).toContain('media_ids=');
         return new Response(tweetResponse, { status: 200, headers: { 'content-type': 'application/json' } });
       }
       return new Response('{}', { status: 200 });
@@ -88,8 +86,35 @@ describe('XAdapter', () => {
       connectedAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
-    const post = { id: 'p1', userId: 'owner', body: 'Hello X', title: null, status: 'scheduled' as const, scheduledAt: null, publishedAt: null, timezone: 'UTC', language: 'en', brandVoice: null, mediaIds: [], aiGenerated: false, aiPrompt: null, idempotencyKey: 'k', createdAt: '', updatedAt: '' };
-    const target = { id: 't1', postId: 'p1', accountId: 'acc-1', platform: 'x' as const, status: 'scheduled' as const };
+    const post = {
+      id: 'p1',
+      userId: 'owner',
+      body: 'Hello X',
+      title: null,
+      status: 'scheduled' as const,
+      scheduledAt: null,
+      publishedAt: null,
+      timezone: 'UTC',
+      language: 'en',
+      brandVoice: null,
+      mediaIds: [],
+      aiGenerated: false,
+      aiPrompt: null,
+      idempotencyKey: 'k',
+      createdAt: '',
+      updatedAt: '',
+    };
+    const target = {
+      id: 't1',
+      postId: 'p1',
+      accountId: 'acc-1',
+      platform: 'x' as const,
+      status: 'scheduled' as const,
+      retryCount: 0,
+      maxRetries: 5,
+      createdAt: '',
+      updatedAt: '',
+    };
 
     // Mock media: one image with data.
     const media = [{ filename: 'img.png', contentType: 'image/png', data: new Uint8Array([1, 2, 3]), r2Url: null }];

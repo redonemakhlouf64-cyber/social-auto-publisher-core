@@ -9,7 +9,7 @@ export abstract class BaseAIProvider implements AIProvider {
   abstract readonly id: string;
   abstract readonly name: string;
 
-  async generateText(prompt: string, opts?: AIGenerateOpts): Promise<string> {
+  async generateText(_prompt: string, _opts?: AIGenerateOpts): Promise<string> {
     throw new Error(`Provider ${this.id} does not support text generation`);
   }
 }

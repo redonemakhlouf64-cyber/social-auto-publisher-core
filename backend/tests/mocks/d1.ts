@@ -3,17 +3,21 @@
  * D1Database interface (prepare, batch) to back the Database helper.
  */
 
-export interface FakeRow { [key: string]: unknown };
+export interface FakeRow { [key: string]: unknown }
 
 export class FakeD1Database {
   private tables = new Map<string, FakeRow[]>();
-  private lastChanges = 0;
-  private lastResults: FakeRow[] = [];
-  private lastMeta: { changes?: number; last_row_id?: string } = {};
 
-  /** Seed a table with rows. */
+  /** Seed a table with rows. Domain-shaped (camelCase) rows are converted to
+   * the snake_case column names that real D1 returns. */
   seed(table: string, rows: FakeRow[]): void {
-    this.tables.set(table, [...rows]);
+    this.tables.set(table, rows.map((row) => {
+      const out: FakeRow = {};
+      for (const [key, value] of Object.entries(row)) {
+        out[key.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)] = value;
+      }
+      return out;
+    }));
   }
 
   private allRows(table: string): FakeRow[] {
@@ -34,7 +38,7 @@ export class FakeD1Database {
 
   // ---- internals used by FakePreparedStatement ----
 
-  private exec(sql: string, params: unknown[]): FakeResult {
+  exec(sql: string, params: unknown[]): FakeResult {
     const s = sql.trim();
     const upper = s.toUpperCase();
 
@@ -68,7 +72,7 @@ export class FakeD1Database {
         const cm = cond.match(/(\w+)\s*=\s*\?(\d+)/i);
         if (!cm) continue;
         const col = cm[1];
-        const idx = parseInt(cm[2], 1) - 1;
+        const idx = parseInt(cm[2], 10) - 1;
         const val = params[idx];
         rows = rows.filter((r) => r[col] === val);
       }
@@ -80,7 +84,8 @@ export class FakeD1Database {
       const col = ob[1];
       const desc = ob[2].toUpperCase() === 'DESC';
       rows = [...rows].sort((a, b) => {
-        const av = a[col]; const bv = b[col];
+        const av = a[col] as unknown as string;
+        const bv = b[col] as unknown as string;
         if (av === bv) return 0;
         return desc ? (av < bv ? 1 : -1) : (av < bv ? -1 : 1);
       });
@@ -88,14 +93,12 @@ export class FakeD1Database {
 
     // LIMIT ?n OFFSET ?n
     const lm = sql.match(/LIMIT\s+\?(\d+)/i);
-    let limit = lm ? parseInt(lm[1], 10) : rows.length;
+    const limit = lm ? parseInt(lm[1], 10) : rows.length;
     const om = sql.match(/OFFSET\s+\?(\d+)/i);
     let offset = om ? parseInt(om[1], 10) : 0;
     if (offset > rows.length) offset = rows.length;
     rows = rows.slice(offset, offset + limit);
 
-    this.lastResults = rows;
-    this.lastChanges = rows.length;
     return { success: true, changes: rows.length, meta: {}, results: rows };
   }
 
@@ -107,7 +110,7 @@ export class FakeD1Database {
     // Extract columns from INSERT INTO t (col1, col2) VALUES (?1, ?2)
     const colsM = sql.match(/\(([^)]+)\)\s*VALUES/i);
     if (colsM) {
-      const cols = colsM[1].split(',').map((c) => c.trim());
+      const cols = colsM[1].split(/\s*,\s*/).map((c) => c.trim());
       cols.forEach((col, i) => { row[col] = params[i]; });
     } else {
       // VALUES only — assume all columns in order; not used by our code.
@@ -117,10 +120,7 @@ export class FakeD1Database {
     if (!row.created_at) row.created_at = new Date().toISOString();
     if (!row.updated_at) row.updated_at = new Date().toISOString();
     rows.push(row);
-    this.lastChanges = 1;
-    this.lastResults = [row];
-    this.lastMeta = { changes: 1, last_row_id: row.id };
-    return { success: true, changes: 1, meta: this.lastMeta, results: [row] };
+    return { success: true, changes: 1, meta: { changes: 1, last_row_id: row.id as string }, results: [row] };
   }
 
   private doUpdate(sql: string, params: unknown[]): FakeResult {
@@ -132,24 +132,38 @@ export class FakeD1Database {
     let changes = 0;
     if (setsM && whereM) {
       const sets = setsM[1].split(',').map((s) => s.trim()).map((s) => {
-        const eq = s.match(/(\w+)\s*=\s*\?(\d+)/);
-        return eq ? { col: eq[1], idx: parseInt(eq[2], 1) - 1 } : null;
+        const eq = s.match(/(\w+)\s*=\s*(\?(\d+)|'([^']*)')/);
+        if (!eq) return null;
+        if (eq[2] && eq[2].startsWith('?')) {
+          return { col: eq[1], idx: parseInt(eq[3], 10) - 1 };
+        }
+        return { col: eq[1], val: eq[4] };
       }).filter(Boolean);
       const wCol = whereM[1];
-      const wIdx = parseInt(whereM[2], 1) - 1;
+      const wIdx = parseInt(whereM[2], 10) - 1;
       const wVal = params[wIdx];
+
+      // Handle status IN ('pending', 'failed') condition in WHERE clause
+      const statusInMatch = sql.match(/status\s+IN\s*\(([^)]+)\)/i);
+      const allowedStatuses = statusInMatch
+        ? statusInMatch[1].split(',').map((s) => s.trim().replace(/^'|'$/g, ''))
+          : null;
+
       for (const row of rows) {
-        if (row[wCol] === wVal) {
-          for (const set of sets as { col: string; idx: number }[]) {
+        if (row[wCol] !== wVal) continue;
+        if (allowedStatuses && !allowedStatuses.includes(String(row.status))) continue;
+        for (const set of sets as { col: string; idx?: number; val?: unknown }[]) {
+          if (set.idx !== undefined) {
             row[set.col] = params[set.idx];
+          } else if (set.val !== undefined) {
+            row[set.col] = set.val;
           }
-          row.updated_at = new Date().toISOString();
-          changes++;
         }
+        row.updated_at = new Date().toISOString();
+        changes++;
       }
     }
-    this.lastChanges = changes;
-    return { success: true, changes };
+    return { success: true, changes, meta: { changes }, results: [] };
   }
 
   private doDelete(sql: string, params: unknown[]): FakeResult {
@@ -160,7 +174,7 @@ export class FakeD1Database {
     let changes = 0;
     if (whereM) {
       const col = whereM[1];
-      const idx = parseInt(whereM[2], 1) - 1;
+      const idx = parseInt(whereM[2], 10) - 1;
       const val = params[idx];
       const filtered = rows.filter((r) => {
         if (r[col] === val) { changes++; return false; }
@@ -168,8 +182,7 @@ export class FakeD1Database {
       });
       this.tables.set(table, filtered);
     }
-    this.lastChanges = changes;
-    return { success: true, changes };
+    return { success: true, changes, meta: {}, results: [] };
   }
 }
 
@@ -177,7 +190,7 @@ export class FakePreparedStatement {
   constructor(private db: FakeD1Database, private sql: string) {}
   private params: unknown[] = [];
   bind(...params: unknown[]): FakePreparedStatement {
-    this.params = params;
+    this.params.push(...params);
     return this;
   }
   async run(): Promise<FakeResult> {

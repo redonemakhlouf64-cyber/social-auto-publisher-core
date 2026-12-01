@@ -6,7 +6,6 @@ import { useState, useEffect } from 'react';
 import { Card, CardTitle, CardContent, Badge, Button } from './ui';
 import { api } from '../api';
 import { t } from '../i18n';
-import { JobStatus } from '../types';
 
 type Locale = 'en' | 'ar' | 'fr' | 'de';
 
@@ -99,7 +98,7 @@ export default function Queue({ locale }: { locale: Locale }) {
                     </td>
                   </tr>
                 ))}
-                {!recent.length && <tr><td colSpan="6" className="px-4 py-6 text-center text-gray-500">No jobs.</td></tr>}
+                {!recent.length && <tr><td colSpan={6} className="px-4 py-6 text-center text-gray-500">No jobs.</td></tr>}
               </tbody>
             </table>
           </div>

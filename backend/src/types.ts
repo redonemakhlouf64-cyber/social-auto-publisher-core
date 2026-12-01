@@ -116,6 +116,13 @@ export type Media = {
   createdAt: string;
 };
 
+export type MediaForPublish = {
+  filename: string;
+  contentType: string;
+  data: Uint8Array;
+  r2Url?: string | null;
+};
+
 export type Setting = {
   key: string;
   value: string;
@@ -128,7 +135,7 @@ export type AuditLog = {
   action: string;
   targetType?: string | null;
   targetId?: string | null;
-  metadata?: string | null; // JSON
+  metadata?: Record<string, unknown> | null; // JSON-serialised
   ip?: string | null;
   userAgent?: string | null;
   createdAt: string;
@@ -164,13 +171,25 @@ export type Env = {
   CRON_SECRET?: string;
   DEFAULT_TIMEZONE?: string;
   DEFAULT_LOCALE?: string;
+  DEFAULT_AI_PROVIDER?: string;
+  DEFAULT_AI_MODEL?: string;
 };
 
 export type AdapterPublishInput = {
   account: SocialAccount;
   post: Post;
   target: PostPlatformTarget;
-  media?: Media[];
+  media?: MediaForPublish[];
+};
+
+export type AdapterTokenResult = {
+  accessToken: string;
+  refreshToken?: string | null;
+  expiresInSeconds?: number | null;
+  scope?: string | null;
+  platformAccountId: string;
+  platformAccountName?: string | null;
+  metadata?: Record<string, unknown> | null;
 };
 
 export type AdapterConnectResult = {

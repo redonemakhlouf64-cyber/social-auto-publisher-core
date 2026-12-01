@@ -5,12 +5,13 @@
  * POST /ai/image-prompt    Generate an image generation prompt
  */
 
+import type { Env } from '../../types';
 import { Router } from './router';
 import { json } from './router';
 import { withAuthAndRateLimit } from '../middleware';
 import { AIEngine } from '../../ai/engine';
 
-export function aiRoutes(env: { OPENAI_API_KEY?: string; ANTHROPIC_API_KEY?: string; GEMINI_API_KEY?: string; DEFAULT_AI_PROVIDER?: string; DEFAULT_AI_MODEL?: string; [key: string]: unknown }) {
+export function aiRoutes(env: Env) {
   const r = new Router();
 
   const engine = new AIEngine({
@@ -21,10 +22,10 @@ export function aiRoutes(env: { OPENAI_API_KEY?: string; ANTHROPIC_API_KEY?: str
     geminiApiKey: env.GEMINI_API_KEY,
   });
 
-  r.post('/generate', async (req, ctx) => {
-    return withAuthAndRateLimit(env as any, req, async (_req, c) => {
-      const body = (await _req.json()) as any;
-      const { type = 'caption', topic, platform, locale, brandVoice, imageDescription, article, providerId } = body;
+  r.post('/generate', async (_req, _ctx) => {
+    return withAuthAndRateLimit(env, _req, async (_innerReq, _c) => {
+      const body = (await _innerReq.json()) as any;
+      const { type = 'caption', topic, platform, locale, brandVoice, imageDescription, providerId } = body;
       let result;
       switch (type) {
         case 'ideas':
@@ -57,9 +58,9 @@ export function aiRoutes(env: { OPENAI_API_KEY?: string; ANTHROPIC_API_KEY?: str
     });
   });
 
-  r.post('/rewrite', async (req, ctx) => {
-    return withAuthAndRateLimit(env as any, req, async (_req, c) => {
-      const body = (await _req.json()) as any;
+  r.post('/rewrite', async (_req, _ctx) => {
+    return withAuthAndRateLimit(env, _req, async (_innerReq, _c) => {
+      const body = (await _innerReq.json()) as any;
       if (!body.original || !body.platform) throw new Error('MISSING_ORIGINAL_OR_PLATFORM');
       const result = await engine.rewriteContent({
         original: body.original,
@@ -72,9 +73,9 @@ export function aiRoutes(env: { OPENAI_API_KEY?: string; ANTHROPIC_API_KEY?: str
     });
   });
 
-  r.post('/adapt', async (req, ctx) => {
-    return withAuthAndRateLimit(env as any, req, async (_req, c) => {
-      const body = (await _req.json()) as any;
+  r.post('/adapt', async (_req, _ctx) => {
+    return withAuthAndRateLimit(env, _req, async (_innerReq, _c) => {
+      const body = (await _innerReq.json()) as any;
       if (!body.article) throw new Error('MISSING_ARTICLE');
       const result = await engine.adaptArticle({
         article: body.article,
@@ -86,9 +87,9 @@ export function aiRoutes(env: { OPENAI_API_KEY?: string; ANTHROPIC_API_KEY?: str
     });
   });
 
-  r.post('/image-prompt', async (req, ctx) => {
-    return withAuthAndRateLimit(env as any, req, async (_req, c) => {
-      const body = (await _req.json()) as any;
+  r.post('/image-prompt', async (_req, _ctx) => {
+    return withAuthAndRateLimit(env, _req, async (_innerReq, _c) => {
+      const body = (await _innerReq.json()) as any;
       if (!body.topic || !body.platform) throw new Error('MISSING_TOPIC_OR_PLATFORM');
       const result = await engine.generateImagePrompt({
         topic: body.topic,

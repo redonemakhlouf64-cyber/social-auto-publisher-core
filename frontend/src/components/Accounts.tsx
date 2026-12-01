@@ -18,8 +18,6 @@ const PLATFORM_LABELS: Record<Platform, string> = {
   pinterest: 'Pinterest',
 };
 
-const CONNECT_ACTIONS: Record<Platform, () => void> = {};
-
 export default function Accounts({ locale }: { locale: Locale }) {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [loading, setLoading] = useState(true);

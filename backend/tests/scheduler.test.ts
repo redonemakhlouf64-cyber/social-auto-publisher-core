@@ -3,7 +3,7 @@
  * Uses the fake D1 database and a fake adapter registry.
  */
 
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import { FakeD1Database } from './mocks/d1';
 import { Database } from '../src/db';
 import { Scheduler, DueJobWithContext } from '../src/services/scheduler';
@@ -106,7 +106,7 @@ function makeScheduler(db: Database, adapters: Map<Platform, FakeAdapter>) {
     if (!a) throw new Error('No adapter for ' + p);
     return a;
   };
-  return new Scheduler(db, registry, { DEFAULT_TIMEZONE: 'UTC' });
+  return new Scheduler(db, registry);
 }
 
 describe('scheduler', () => {
@@ -166,7 +166,7 @@ describe('scheduler', () => {
     expect(result.processed).toBe(true);
     expect(result.skipped).toBe(false);
     const updated = await db.getJob(ids[0]);
-    expect(updated.status).toBe('completed');
+    expect(updated?.status).toBe('completed');
     const adapter = adapters.get('x')!;
     expect(adapter.publishCalls.length).toBe(1);
   });
@@ -222,16 +222,16 @@ describe('scheduler', () => {
       target: makeTarget('post-1', 'x'),
     };
 
-    let lastResult: any = null;
     for (let i = 0; i < 6; i++) {
-      lastResult = await sched.processJob(enriched, 'worker-1', []);
+      await sched.processJob(enriched, 'worker-1', []);
       const updated = await db.getJob(ids[0]);
+      if (!updated) break;
       enriched.attempt = updated.attempt;
       enriched.target = { ...updated, platformPostId: null } as any;
       if (updated.status === 'dlq') break;
     }
     const final = await db.getJob(ids[0]);
-    expect(final.status).toBe('dlq');
+    expect(final?.status).toBe('dlq');
     expect(failing.publishCalls.length).toBe(5); // max attempts
   });
 });

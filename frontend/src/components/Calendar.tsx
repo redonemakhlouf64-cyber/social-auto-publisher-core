@@ -60,7 +60,7 @@ export default function Calendar({ locale }: { locale: Locale }) {
                     </td>
                   </tr>
                 ))}
-                {!posts.length && <tr><td colSpan="4" className="px-4 py-6 text-center text-gray-500">No scheduled posts.</td></tr>}
+                {!posts.length && <tr><td colSpan={4} className="px-4 py-6 text-center text-gray-500">No scheduled posts.</td></tr>}
               </tbody>
             </table>
           </div>

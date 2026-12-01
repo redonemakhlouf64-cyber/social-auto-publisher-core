@@ -29,7 +29,6 @@ import {
   CredentialsError,
   RateLimitError,
   okResult,
-  failResult,
   platformFetch,
 } from './base';
 
@@ -65,7 +64,7 @@ export class FacebookAdapter implements SocialAdapter {
     const redirectUri = `${this.env.APP_URL ?? ''}/api/v1/auth/facebook/callback`;
     const scopes = ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts'].join(',');
     const params = new URLSearchParams({
-      client_id: this.env.FACEBOOK_APP_ID,
+      client_id: this.env.FACEBOOK_APP_ID!,
       redirect_uri: redirectUri,
       state,
       scope: scopes,
@@ -134,7 +133,7 @@ export class FacebookAdapter implements SocialAdapter {
       error?: unknown;
     };
     if (accountsData.error) {
-      throw new CredentialsError('facebook', 'Failed to list Facebook Pages.', true, accountsData.error);
+      throw new CredentialsError('facebook', 'Failed to list Facebook Pages.', true);
     }
     const pages = accountsData.data ?? [];
     if (pages.length === 0) {

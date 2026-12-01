@@ -2,14 +2,9 @@
  * Post service: CRUD + scheduling + immediate publish orchestration.
  */
 
-import type {
-  Database,
-  Post,
-  PostPlatformTarget,
-  Platform,
-  SocialAccount,
-} from '../types';
-import { Scheduler, DueJobWithContext } from './scheduler';
+import type { Database } from '../db';
+import type { Post, PostPlatformTarget, Platform } from '../types';
+import { Scheduler } from './scheduler';
 
 export class PostService {
   constructor(
@@ -73,6 +68,8 @@ export class PostService {
         scheduledAt: t.scheduledAt ?? null,
         retryCount: 0,
         maxRetries: 5,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
       });
     }
 

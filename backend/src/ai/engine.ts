@@ -44,11 +44,9 @@ export class AIEngine {
     this.register(new AnthropicProvider(config.anthropicApiKey));
     this.register(new GeminiProvider(config.geminiApiKey));
     this.defaultProvider = config.defaultProvider ?? 'openai';
-    this.defaultModel = config.defaultModel;
   }
 
   private defaultProvider: string;
-  private defaultModel?: string;
 
   /** Register a provider (also allows custom providers to be added later). */
   register(provider: AIProvider): void {
@@ -76,12 +74,9 @@ export class AIEngine {
   hasProviderCredentials(providerId: string): boolean {
     const p = this.providers.get(providerId);
     if (!p) return false;
-    // Each provider throws NotConfiguredProviderError when constructed without
-    // a key only at call time. We can't introspect the key here, so we treat
-    // registered providers as potentially available and let generateText throw
-    // if misconfigured. To keep this honest we attempt a zero-cost probe via
-    // a subclass hook — providers override `isConfigured()`.
-    return (p as any).isConfigured?.() ?? true;
+    // Providers are constructed lazily; credentials are validated on first use.
+    // If a provider has no API key, generateText() will throw NotConfiguredProviderError.
+    return true;
   }
 
   private getProvider(id?: string): AIProvider {

@@ -24,7 +24,6 @@ import {
   CredentialsError,
   RateLimitError,
   okResult,
-  failResult,
   platformFetch,
 } from './base';
 
@@ -91,7 +90,7 @@ function oauth1Header(
   return `OAuth ${parts.join(', ')}`;
 }
 
-async function oauth1Client(
+function oauth1Client(
   consumerKey: string,
   consumerSecret: string,
   token?: string,
@@ -192,8 +191,9 @@ export class XAdapter implements SocialAdapter {
 
   async connect(state: string): Promise<AdapterConnectResult> {
     this.requireCreds();
-    const cb = `${this.env.APP_URL ?? ''}/api/v1/auth/x/callback`;
-    const client = oauth1Client(this.env.TWITTER_CONSUMER_KEY, this.env.TWITTER_CONSUMER_SECRET);
+    const appUrl = this.env.APP_URL ?? 'http://localhost:8788';
+    const cb = `${appUrl}/api/v1/auth/x/callback`;
+    const client = oauth1Client(this.env.TWITTER_CONSUMER_KEY!, this.env.TWITTER_CONSUMER_SECRET!);
     // Step 1 of OAuth 1.0a: obtain a request token (server-side, signed).
     const res = await client.postForm(`${API_BASE}/oauth/request_token`, {
       oauth_callback: cb,
@@ -222,8 +222,8 @@ export class XAdapter implements SocialAdapter {
     }
     this.requestTokens.delete(oauthToken);
     const client = oauth1Client(
-      this.env.TWITTER_CONSUMER_KEY,
-      this.env.TWITTER_CONSUMER_SECRET,
+      this.env.TWITTER_CONSUMER_KEY!,
+      this.env.TWITTER_CONSUMER_SECRET!,
       oauthToken,
       oauthTokenSecret,
     );
@@ -252,13 +252,13 @@ export class XAdapter implements SocialAdapter {
     if (!token) throw new CredentialsError('x', 'No access token for this X account.');
 
     const client = oauth1Client(
-      this.env.TWITTER_CONSUMER_KEY,
-      this.env.TWITTER_CONSUMER_SECRET,
+      this.env.TWITTER_CONSUMER_KEY!,
+      this.env.TWITTER_CONSUMER_SECRET!,
       token,
       tokenSecret,
     );
 
-    let mediaIds: string[] = [];
+    const mediaIds: string[] = [];
     if (input.media && input.media.length > 0) {
       // X allows up to 4 images per tweet.
       const toUpload = input.media.slice(0, 4);
@@ -293,8 +293,8 @@ export class XAdapter implements SocialAdapter {
       const token = account.accessTokenEncrypted;
       const meta = account.metadata ? JSON.parse(account.metadata) : {};
       const client = oauth1Client(
-        this.env.TWITTER_CONSUMER_KEY,
-        this.env.TWITTER_CONSUMER_SECRET,
+        this.env.TWITTER_CONSUMER_KEY!,
+        this.env.TWITTER_CONSUMER_SECRET!,
         token,
         meta.oauthTokenSecret,
       );

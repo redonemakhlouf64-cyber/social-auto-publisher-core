@@ -5,39 +5,43 @@
  * DELETE /accounts/:id      Disconnect an account
  */
 
+import type { Env } from '../../types';
 import { Router } from './router';
 import { json } from './router';
 import { withAuthAndRateLimit } from '../middleware';
 import { AccountService } from '../../services/accounts';
-import { Database } from '../../db';
 import { AdapterRegistry } from '../../adapters/registry';
 
-export function accountsRoutes(env: { ENCRYPTION_KEY?: string; [key: string]: unknown }) {
+export function accountsRoutes(env: Env) {
   const encSecret = env.ENCRYPTION_KEY ?? '';
   const r = new Router();
 
-  r.get('/', async (req, ctx) => {
-    return withAuthAndRateLimit(env as any, req, async (_req, c) => {
-      const svc = new AccountService(c.db, new AdapterRegistry(env as any), encSecret, c.userId);
+  r.get('/', async (_req, _ctx) => {
+    return withAuthAndRateLimit(env, _req, async (_innerReq, c) => {
+      const svc = new AccountService(c.db, new AdapterRegistry(env), encSecret, c.userId);
       const accounts = await svc.listAccounts();
       // Never return encrypted tokens to the client.
-      return json({ accounts: accounts.map(({ accessTokenEncrypted, refreshTokenEncrypted, ...a }) => a) });
+      return json({
+        accounts: accounts.map(
+          ({ accessTokenEncrypted: _accessTokenEncrypted, refreshTokenEncrypted: _refreshTokenEncrypted, ...a }) => a,
+        ),
+      });
     });
   });
 
-  r.post('/connect', async (req, ctx) => {
-    return withAuthAndRateLimit(env as any, req, async (_req, c) => {
-      const body = await parseBodySafe(_req);
-      const svc = new AccountService(c.db, new AdapterRegistry(env as any), encSecret, c.userId);
+  r.post('/connect', async (_req, _ctx) => {
+    return withAuthAndRateLimit(env, _req, async (_innerReq, c) => {
+      const body = await parseBodySafe(_innerReq);
+      const svc = new AccountService(c.db, new AdapterRegistry(env), encSecret, c.userId);
       const { authorizationUrl } = await svc.connect(body.platform as 'x' | 'facebook' | 'pinterest', body.state);
       return json({ authorizationUrl, state: body.state });
     });
   });
 
-  r.delete('/:id', async (req, ctx) => {
-    return withAuthAndRateLimit(env as any, req, async (_req, c) => {
-      const svc = new AccountService(c.db, new AdapterRegistry(env as any), encSecret, c.userId);
-      const ok = await svc.disconnect(ctx.params.id);
+  r.delete('/:id', async (_req, _ctx) => {
+    return withAuthAndRateLimit(env, _req, async (_innerReq, c) => {
+      const svc = new AccountService(c.db, new AdapterRegistry(env), encSecret, c.userId);
+      const ok = await svc.disconnect(_ctx.params.id);
       if (!ok) return json({ error: { code: 'NOT_FOUND', message: 'Account not found.' } }, 404);
       return json({ ok: true });
     });

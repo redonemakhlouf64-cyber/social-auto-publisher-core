@@ -3,7 +3,7 @@
  */
 
 import { useState } from 'react';
-import { Card, CardTitle, CardContent, Input, Textarea, Button, Badge } from './ui';
+import { Card, CardTitle, CardContent, Input, Button } from './ui';
 import { api } from '../api';
 import { t } from '../i18n';
 import { Platform } from '../types';
@@ -22,7 +22,9 @@ export default function ContentStudio({ locale }: { locale: Locale }) {
   const [result, setResult] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [providerId, setProviderId] = useState<string>('');
+  const [providerId, setProviderId] = useState<string>(
+    (typeof localStorage !== 'undefined' && localStorage.getItem('sap_default_provider')) || '',
+  );
 
   const platforms: Platform[] = ['x', 'facebook', 'pinterest'];
 
@@ -53,7 +55,7 @@ export default function ContentStudio({ locale }: { locale: Locale }) {
     setError(null);
     try {
       const res = await api.ai.adapt({
-        topic,
+        article: topic,
         locale,
         brandVoice: brandVoice || undefined,
         providerId: providerId || undefined,

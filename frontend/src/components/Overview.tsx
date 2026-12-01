@@ -1,8 +1,7 @@
 import { useState, useEffect } from 'react';
-import { Card, CardTitle, CardContent, Stat, Badge } from './ui';
+import { Card, CardTitle, CardContent, Badge } from './ui';
 import { api } from '../api';
 import { t } from '../i18n';
-import { PostStatus } from '../types';
 
 export default function Overview({ locale }: { locale: string }) {
   const [stats, setStats] = useState<any>(null);
@@ -86,7 +85,7 @@ export default function Overview({ locale }: { locale: string }) {
                     <td className="px-4 py-2 text-gray-500">{new Date(p.createdAt).toLocaleDateString()}</td>
                   </tr>
                 ))}
-                {!posts.length && <tr><td colSpan="3" className="px-4 py-4 text-center text-gray-500">{t(locale as any, 'noPosts')}</td></tr>}
+                {!posts.length && <tr><td colSpan={3} className="px-4 py-4 text-center text-gray-500">{t(locale as any, 'noPosts')}</td></tr>}
               </tbody>
             </table>
           </div>

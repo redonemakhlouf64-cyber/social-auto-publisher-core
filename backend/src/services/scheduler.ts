@@ -15,13 +15,13 @@
  *  - Idempotent publication: a target with platform_post_id is skipped
  */
 
-import type { Database, PublishJob, PostPlatformTarget, SocialAccount, Post, Platform } from '../types';
+import type { Database } from '../db';
+import type { PublishJob, PostPlatformTarget, SocialAccount, Post, MediaForPublish } from '../types';
 import { AdapterRegistry } from '../adapters/registry';
 import { RateLimitError, AdapterError } from '../adapters/base';
 
 const BASE_DELAY_MS = 60_000; // 1 minute
 const MAX_ATTEMPTS = 5;
-const LOCK_TTL_MINUTES = 10;
 
 export type DueJobWithContext = PublishJob & {
   post: Post;
@@ -29,18 +29,10 @@ export type DueJobWithContext = PublishJob & {
   target: PostPlatformTarget;
 };
 
-export type MediaForPublish = {
-  filename: string;
-  contentType: string;
-  data: Uint8Array;
-  r2Url?: string | null;
-};
-
 export class Scheduler {
   constructor(
     private readonly db: Database,
     private readonly registry: AdapterRegistry,
-    private readonly env: { DEFAULT_TIMEZONE?: string },
   ) {}
 
   /** Create publish jobs for all targets of a post. Skips already-published targets. */

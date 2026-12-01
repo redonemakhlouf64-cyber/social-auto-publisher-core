@@ -12,13 +12,43 @@ import type {
   PostPlatformTarget,
   PublishJob,
   Media,
-  Setting,
   AuditLog,
   ApiKey,
   Platform,
   PostStatus,
-  JobStatus,
 } from './types';
+
+type RawRow = Record<string, unknown>;
+
+function toCamelCase(key: string): string {
+  return key.replace(/_([a-z0-9])/g, (_m, c: string) => c.toUpperCase());
+}
+
+/**
+ * D1 returns rows with the SQL column names (snake_case), while the TypeScript
+ * domain types are camelCase. Map rows at the boundary and normalise the few
+ * columns that are stored as JSON text or 0/1 integers.
+ */
+function mapRow<T>(row: RawRow): T {
+  const out: RawRow = {};
+  for (const [key, value] of Object.entries(row)) {
+    out[toCamelCase(key)] = value;
+  }
+  if ('isActive' in out) out.isActive = Boolean(out.isActive);
+  if ('aiGenerated' in out) out.aiGenerated = Boolean(out.aiGenerated);
+  if ('mediaIds' in out) {
+    if (typeof out.mediaIds === 'string') {
+      try {
+        out.mediaIds = JSON.parse(out.mediaIds);
+      } catch {
+        out.mediaIds = [];
+      }
+    } else if (out.mediaIds == null) {
+      out.mediaIds = [];
+    }
+  }
+  return out as T;
+}
 
 export class Database {
   constructor(private readonly db: D1Database) {}
@@ -37,12 +67,13 @@ export class Database {
 
   async queryFirst<T = unknown>(sql: string, params: unknown[] = []): Promise<T | null> {
     const res = await this.query(sql, params);
-    return (res.results as T[])?.[0] ?? null;
+    const row = (res.results as RawRow[])?.[0];
+    return row ? mapRow<T>(row) : null;
   }
 
   async queryAll<T = unknown>(sql: string, params: unknown[] = []): Promise<T[]> {
     const res = await this.query(sql, params);
-    return (res.results as T[]) ?? [];
+    return ((res.results as RawRow[]) ?? []).map((row) => mapRow<T>(row));
   }
 
   async batch(statements: D1PreparedStatement[]): Promise<D1Result[]> {
@@ -422,7 +453,7 @@ export class Database {
        WHERE id = ?3 AND status IN ('pending', 'failed') AND (locked_by IS NULL OR locked_at < datetime('now', '-10 minutes'))`,
       [lockedBy, now, id],
     );
-    return (res.changes ?? 0) > 0;
+    return (res.meta?.changes ?? 0) > 0;
   }
 
   async completeJob(id: string): Promise<void> {

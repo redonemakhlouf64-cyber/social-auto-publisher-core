@@ -2,22 +2,22 @@
  * /api/v1/queue — publishing queue status.
  */
 
+import type { Env } from '../../types';
 import { Router } from './router';
 import { json } from './router';
 import { withAuthAndRateLimit } from '../middleware';
 
-export function queueRoutes(env: { [key: string]: unknown }) {
+export function queueRoutes(env: Env) {
   const r = new Router();
 
-  r.get('/', async (req, ctx) => {
-    return withAuthAndRateLimit(env as any, req, async (_req, c) => {
-      const db = new DatabaseWrapper(c.db);
+  r.get('/', async (_req, _ctx) => {
+    return withAuthAndRateLimit(env, _req, async (_innerReq, c) => {
       // Aggregate job statuses.
-      const rows = await db.queryAll<{ status: string; cnt: number }>(
+      const rows = await c.db.queryAll<{ status: string; cnt: number }>(
         `SELECT status, COUNT(*) as cnt FROM publish_jobs GROUP BY status`,
         [],
       );
-      const recent = await db.queryAll<{ id: string; platform: string; status: string; next_run_at: string; last_error: string | null }>(
+      const recent = await c.db.queryAll<{ id: string; platform: string; status: string; next_run_at: string; last_error: string | null }>(
         `SELECT id, platform, status, next_run_at, last_error FROM publish_jobs
          ORDER BY updated_at DESC LIMIT 50`,
         [],
@@ -26,9 +26,8 @@ export function queueRoutes(env: { [key: string]: unknown }) {
     });
   });
 
-  r.post('/retry/:id', async (req, ctx) => {
-    return withAuthAndRateLimit(env as any, req, async (_req, c) => {
-      const db = new DatabaseWrapper(c.db);
+  r.post('/retry/:id', async (_req, ctx) => {
+    return withAuthAndRateLimit(env, _req, async (_innerReq, c) => {
       const jobId = ctx.params.id;
       const job = await c.db.getJob(jobId);
       if (!job) return json({ error: { code: 'NOT_FOUND', message: 'Job not found.' } }, 404);
@@ -52,11 +51,4 @@ export function queueRoutes(env: { [key: string]: unknown }) {
   });
 
   return r;
-}
-
-class DatabaseWrapper {
-  constructor(public db: any) {}
-  queryAll(sql: string, params: unknown[] = []) {
-    return this.db.queryAll(sql, params);
-  }
 }

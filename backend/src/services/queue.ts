@@ -6,31 +6,32 @@
  * handles locking, publishing, retries, and idempotency.
  */
 
+import type { MessageBatch, Queue, R2Bucket } from '@cloudflare/workers-types';
+import type { Database } from '../db';
 import type {
-  Queue,
-  R2Bucket,
-  Message,
-  QueueBatch,
-} from '@cloudflare/workers-types';
-import type { Database, MediaForPublish } from '../types';
+  MediaForPublish,
+  Post,
+  PostPlatformTarget,
+  PublishJob,
+  SocialAccount,
+} from '../types';
 import { Scheduler } from './scheduler';
-import { AdapterRegistry } from '../adapters/registry';
 
 export class QueueProcessor {
   constructor(
     private readonly queue: Queue,
     private readonly r2: R2Bucket,
     private readonly db: Database,
-    private readonly registry: AdapterRegistry,
+    private readonly scheduler: Scheduler,
     private readonly workerId: string,
   ) {}
 
   /** Handle a batch of queue messages (Cloudflare Queues batch consumer). */
-  async consume(batch: QueueBatch<unknown>, env: unknown): Promise<void> {
-    const messages = batch.messages as unknown as Message<{ jobId: string }>[];
-    for (const msg of messages) {
+  async consume(batch: MessageBatch, _env: unknown): Promise<void> {
+    for (const msg of batch.messages) {
       try {
-        const jobId = msg.body?.jobId;
+        const body = msg.body as { jobId?: string } | null;
+        const jobId = body?.jobId;
         if (!jobId) {
           await msg.ack();
           continue;
@@ -54,7 +55,7 @@ export class QueueProcessor {
 
     const media = await this.fetchMedia(enriched.post);
 
-    const result = await this.scheduler.processJob(enriched, this.workerId, media);
+    await this.scheduler.processJob({ ...job, ...enriched }, this.workerId, media);
 
     // If the job still needs retrying (failed with backoff), re-enqueue it.
     const updated = await this.db.getJob(jobId);
@@ -67,18 +68,20 @@ export class QueueProcessor {
     }
   }
 
-  private async enrichJob(job: any): Promise<{ post: any; account: any; target: any } | null> {
+  private async enrichJob(
+    job: PublishJob,
+  ): Promise<{ post: Post; account: SocialAccount; target: PostPlatformTarget } | null> {
     const post = await this.db.getPost(job.postId);
     const account = await this.db.getAccount(job.accountId);
     if (!post || !account) return null;
     const target = (await this.db.listTargetsByPost(job.postId)).find(
-      (x) => x.platform === job.platform && x.accountId === job.accountId,
+      (x: PostPlatformTarget) => x.platform === job.platform && x.accountId === job.accountId,
     );
     if (!target) return null;
     return { post, account, target };
   }
 
-  private async fetchMedia(post: any): Promise<MediaForPublish[]> {
+  private async fetchMedia(post: Post): Promise<MediaForPublish[]> {
     if (!post.mediaIds || post.mediaIds.length === 0) return [];
     const out: MediaForPublish[] = [];
     for (const mediaId of post.mediaIds) {

@@ -3,14 +3,16 @@
  * Endpoint: https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent
  */
 
-import type { AIGenerateOpts } from '../../../types';
+import type { AIGenerateOpts } from '../../types';
 import { BaseAIProvider, AIProviderError, NotConfiguredProviderError } from './base';
 
 export class GeminiProvider extends BaseAIProvider {
   readonly id = 'gemini';
   readonly name = 'Google Gemini';
 
-  constructor(private readonly apiKey?: string, private readonly baseUrl = 'https://generativelanguage.googleapis.com/v1beta') {}
+  constructor(private readonly apiKey?: string, private readonly baseUrl = 'https://generativelanguage.googleapis.com/v1beta') {
+    super();
+  }
 
   async generateText(prompt: string, opts?: AIGenerateOpts): Promise<string> {
     if (!this.apiKey) throw new NotConfiguredProviderError(this.id);

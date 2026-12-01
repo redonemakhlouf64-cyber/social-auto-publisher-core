@@ -26,9 +26,7 @@ import {
   AdapterError,
   NotConfiguredError,
   CredentialsError,
-  RateLimitError,
   okResult,
-  failResult,
   platformFetch,
 } from './base';
 
@@ -63,10 +61,11 @@ export class PinterestAdapter implements SocialAdapter {
 
   async connect(state: string): Promise<AdapterConnectResult> {
     this.requireCreds();
-    const redirectUri = `${this.env.APP_URL ?? ''}/api/v1/auth/pinterest/callback`;
+    const appUrl = this.env.APP_URL ?? 'http://localhost:8788';
+    const redirectUri = `${appUrl}/api/v1/auth/pinterest/callback`;
     const params = new URLSearchParams({
-      client_id: this.env.PINTEREST_APP_ID,
-      redirect_uri,
+      client_id: this.env.PINTEREST_APP_ID!,
+      redirect_uri: redirectUri,
       state,
       scope: SCOPES,
       response_type: 'code',
@@ -91,14 +90,15 @@ export class PinterestAdapter implements SocialAdapter {
       throw new CredentialsError('pinterest', 'Missing authorization code in callback.');
     }
 
-    const redirectUri = `${this.env.APP_URL ?? ''}/api/v1/auth/pinterest/callback`;
+    const appUrl = this.env.APP_URL ?? 'http://localhost:8788';
+    const redirectUri = `${appUrl}/api/v1/auth/pinterest/callback`;
     const res = await platformFetch('pinterest', `${API_BASE}/oauth/token`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
         grant_type: 'authorization_code',
         code,
-        redirect_uri,
+        redirect_uri: redirectUri,
         client_id: this.env.PINTEREST_APP_ID!,
         client_secret: this.env.PINTEREST_APP_SECRET!,
       }),
@@ -129,13 +129,13 @@ export class PinterestAdapter implements SocialAdapter {
     };
     const account = acctData.data?.[0];
     if (acctData.error || !account) {
-      throw new CredentialsError('pinterest', 'Failed to identify Pinterest account.', true, acctData.error);
+      throw new CredentialsError('pinterest', 'Failed to identify Pinterest account.', true);
     }
 
     return {
       accessToken: data.access_token,
       refreshToken: data.refresh_token ?? null,
-      expiresInSeconds: data.expiresIn ?? null,
+      expiresInSeconds: data.expires_in ?? null,
       scope: data.scope ?? SCOPES,
       platformAccountId: account.id ?? 'me',
       platformAccountName: account.username ?? null,

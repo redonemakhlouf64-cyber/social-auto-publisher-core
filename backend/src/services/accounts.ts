@@ -2,7 +2,8 @@
  * Social account service: connect (OAuth), list, disconnect.
  */
 
-import type { Database, SocialAccount, Platform, AdapterTokenResult } from '../types';
+import type { Database } from '../db';
+import type { Platform, SocialAccount } from '../types';
 import { AdapterRegistry } from '../adapters/registry';
 import { encrypt, decrypt } from '../crypto';
 

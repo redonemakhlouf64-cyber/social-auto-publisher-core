@@ -2,17 +2,17 @@
  * /api/v1/calendar — publishing calendar (aggregates scheduled posts).
  */
 
+import type { Env } from '../../types';
 import { Router } from './router';
 import { json } from './router';
 import { withAuthAndRateLimit } from '../middleware';
 
-export function calendarRoutes(env: { [key: string]: unknown }) {
+export function calendarRoutes(env: Env) {
   const r = new Router();
 
-  r.get('/', async (req, ctx) => {
-    return withAuthAndRateLimit(env as any, req, async (_req, c) => {
-      const db = new DatabaseWrapper(c.db);
-      const url = new URL(_req.url);
+  r.get('/', async (_req, _ctx) => {
+    return withAuthAndRateLimit(env, _req, async (_innerReq, c) => {
+      const url = new URL(_innerReq.url);
       const from = url.searchParams.get('from') ?? new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString();
       const to = url.searchParams.get('to') ?? new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
       // Aggregate scheduled posts across platforms.
@@ -27,11 +27,4 @@ export function calendarRoutes(env: { [key: string]: unknown }) {
   });
 
   return r;
-}
-
-class DatabaseWrapper {
-  constructor(public db: any) {}
-  queryAll(sql: string, params: unknown[] = []) {
-    return this.db.queryAll(sql, params);
-  }
 }

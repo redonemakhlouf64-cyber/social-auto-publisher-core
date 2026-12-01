@@ -3,7 +3,8 @@
  * Uploads images to R2, stores metadata in D1, generates platform variants.
  */
 
-import type { Database, Media } from '../types';
+import type { Database } from '../db';
+import type { Media } from '../types';
 
 export class MediaService {
   constructor(
@@ -21,7 +22,7 @@ export class MediaService {
     this.validate(input.filename, input.contentType, input.data.byteLength);
 
     const key = `media/${this.userId}/${crypto.randomUUID()}/${input.filename}`;
-    await this.r2.put(key, input.data as unknown as BodyInit, {
+    await this.r2.put(key, input.data, {
       httpMetadata: { contentType: input.contentType },
     });
 

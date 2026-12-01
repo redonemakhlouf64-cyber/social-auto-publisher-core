@@ -10,12 +10,16 @@ export function Card({ children, className = '' }: { children: React.ReactNode; 
   );
 }
 
+export function CardHeader({ children, className = '' }: { children: React.ReactNode; className?: string }) {
+  return <div className={`mb-3 ${className}`}>{children}</div>;
+}
+
 export function CardTitle({ children, className = '' }: { children: React.ReactNode; className?: string }) {
   return <h3 className={`text-lg font-semibold text-gray-900 mb-2 ${className}`}>{children}</h3>;
 }
 
-export function CardContent({ children }: { children: React.ReactNode }) {
-  return <div>{children}</div>;
+export function CardContent({ children, className = '' }: { children: React.ReactNode; className?: string }) {
+  return <div className={className}>{children}</div>;
 }
 
 export function Stat({ label, value }: { label: string; value: number }) {
@@ -65,7 +69,7 @@ export function Input({
   placeholder,
   disabled,
 }: {
-  id: string;
+  id?: string;
   label?: string;
   value: string;
   onChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
@@ -125,12 +129,14 @@ export function Button({
   variant = 'primary',
   disabled,
   className = '',
+  size = 'md',
 }: {
   children: React.ReactNode;
   onClick?: () => void;
   variant?: 'primary' | 'secondary' | 'danger' | 'ghost';
   disabled?: boolean;
   className?: string;
+  size?: 'sm' | 'md' | 'lg';
 }) {
   const variants: Record<string, string> = {
     primary: 'bg-blue-600 text-white hover:bg-blue-700',
@@ -138,11 +144,16 @@ export function Button({
     danger: 'bg-red-600 text-white hover:bg-red-700',
     ghost: 'text-gray-600 hover:bg-gray-100',
   };
+  const sizes: Record<string, string> = {
+    sm: 'px-3 py-1 text-xs',
+    md: 'px-4 py-2 text-sm',
+    lg: 'px-5 py-3 text-base',
+  };
   return (
     <button
       onClick={onClick}
       disabled={disabled}
-      className={`inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition ${variants[variant]} ${disabled ? 'opacity-50 cursor-not-allowed' : ''} ${className}`}
+      className={`inline-flex items-center justify-center gap-2 rounded-lg font-medium transition ${variants[variant]} ${sizes[size] ?? 'px-4 py-2 text-sm'} ${disabled ? 'opacity-50 cursor-not-allowed' : ''} ${className}`}
     >
       {children}
     </button>

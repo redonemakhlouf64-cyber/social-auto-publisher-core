@@ -3,7 +3,7 @@
  * Every adapter implements SocialAdapter (see types.ts).
  */
 
-import type { SocialAdapter, AdapterPublishInput, PublishResult, Platform } from '../types';
+import type { PublishResult, Platform } from '../types';
 
 export class AdapterError extends Error {
   constructor(

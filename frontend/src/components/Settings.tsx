@@ -8,15 +8,31 @@ import { api, setApiKey, getApiKey } from '../api';
 import { t } from '../i18n';
 import { Locale } from '../i18n';
 
+const DEFAULT_PROVIDER_KEY = 'sap_default_provider';
+const BRAND_VOICE_KEY = 'sap_brand_voice';
+
 export default function Settings({ locale }: { locale: Locale }) {
   const [apiKey, setApiKeyState] = useState(getApiKey() ?? '');
-  const [defaultProvider, setDefaultProvider] = useState('openai');
+  const [defaultProvider, setDefaultProviderState] = useState(
+    (typeof localStorage !== 'undefined' && localStorage.getItem(DEFAULT_PROVIDER_KEY)) || 'openai',
+  );
   const [timezone, setTimezone] = useState('UTC');
-  const [brandVoice, setBrandVoice] = useState('');
-  [defaultProvider, timezone, brandVoice];
+  const [brandVoice, setBrandVoiceState] = useState(
+    (typeof localStorage !== 'undefined' && localStorage.getItem(BRAND_VOICE_KEY)) || '',
+  );
   const [providers, setProviders] = useState<any>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [messageType, setMessageType] = useState<'success' | 'error'>('success');
+
+  const setDefaultProvider = (value: string) => {
+    setDefaultProviderState(value);
+    if (typeof localStorage !== 'undefined') localStorage.setItem(DEFAULT_PROVIDER_KEY, value);
+  };
+
+  const setBrandVoice = (value: string) => {
+    setBrandVoiceState(value);
+    if (typeof localStorage !== 'undefined') localStorage.setItem(BRAND_VOICE_KEY, value);
+  };
 
   const saveApiKey = async () => {
     if (!apiKey) return;
@@ -63,12 +79,30 @@ export default function Settings({ locale }: { locale: Locale }) {
             onChange={(e) => setTimezone(e.target.value)}
             placeholder="UTC"
           />
-          <Input
+          <Textarea
+            id="brand-voice"
             label={t(locale, 'brandVoice')}
             value={brandVoice}
             onChange={(e) => setBrandVoice(e.target.value)}
+            rows={3}
             placeholder="e.g. friendly, concise"
           />
+
+          <div className="space-y-1">
+            <label htmlFor="default-provider" className="text-sm font-medium text-gray-700">
+              Default AI provider
+            </label>
+            <select
+              id="default-provider"
+              value={defaultProvider}
+              onChange={(e) => setDefaultProvider(e.target.value)}
+              className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
+            >
+              <option value="openai">OpenAI</option>
+              <option value="anthropic">Anthropic</option>
+              <option value="gemini">Google Gemini</option>
+            </select>
+          </div>
 
           <div className="pt-2">
             <span className="text-sm font-medium text-gray-700">AI providers</span>

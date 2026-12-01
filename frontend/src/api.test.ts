@@ -1,19 +1,19 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { setApiKey, getApiKey } from './api';
 
-const origFetch = global.fetch;
+const origFetch = globalThis.fetch;
 let captured: { url: string; init: RequestInit } | null = null;
 
 function mockFetch(handler: (url: string, init: RequestInit) => Promise<Response>) {
   captured = null;
-  global.fetch = async (url: any, init?: RequestInit) => {
+  globalThis.fetch = async (url: any, init?: RequestInit) => {
     captured = { url: String(url), init: init ?? {} };
     return handler(String(url), init ?? {});
   };
 }
 
 beforeEach(() => { setApiKey(''); });
-afterEach(() => { global.fetch = origFetch; });
+afterEach(() => { globalThis.fetch = origFetch; });
 
 describe('api client', () => {
   it('sends the API key as a Bearer header', async () => {

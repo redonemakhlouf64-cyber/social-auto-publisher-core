@@ -1,10 +1,10 @@
 import { useState } from 'react';
 import {
   LayoutDashboard, Edit3, Calendar, Users, Clock, BarChart, Settings as SettingsIcon,
-  Menu, X, Shield, Globe, Language, LogOut,
+  Menu, X, Shield,
 } from 'lucide-react';
 import { t, LOCALE_NAMES, Locale } from '../i18n';
-import { api, setApiKey } from '../api';
+import { getApiKey, setApiKey } from '../api';
 
 type View = 'overview' | 'studio' | 'calendar' | 'accounts' | 'queue' | 'analytics' | 'settings';
 
@@ -48,7 +48,6 @@ export default function Layout({
   setApiKeySet,
 }: Props) {
   const [menuOpen, setMenuOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const handleLocale = (l: Locale) => {
     setLocale(l);
@@ -75,20 +74,23 @@ export default function Layout({
           </button>
         </div>
         <nav className="px-2 space-y-1">
-          {Object.entries(LABELS).map(([key, labelKey]) => (
-            <button
-              key={key}
-              onClick={() => setView(key as View)}
-              className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition ${
-                view === key
-                  ? 'bg-blue-600 text-white'
-                  : 'text-gray-600 hover:bg-gray-100'
-              }`}
-            >
-              <ICONS[key as View] className="h-5 w-5" />
-              {t(locale, labelKey)}
-            </button>
-          ))}
+          {Object.entries(LABELS).map(([key, labelKey]) => {
+            const Icon = ICONS[key as View];
+            return (
+              <button
+                key={key}
+                onClick={() => setView(key as View)}
+                className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition ${
+                  view === key
+                    ? 'bg-blue-600 text-white'
+                    : 'text-gray-600 hover:bg-gray-100'
+                }`}
+              >
+                <Icon className="h-5 w-5" />
+                {t(locale, labelKey)}
+              </button>
+            );
+          })}
         </nav>
         <div className="mt-auto p-4 border-t border-gray-200">
           <div className="text-xs text-gray-500 mb-3">{t(locale, 'language')}</div>
@@ -107,7 +109,7 @@ export default function Layout({
             ))}
           </div>
           <button
-            onClick={() => setSettingsOpen(true)}
+            onClick={() => setMenuOpen(false)}
             className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-gray-600 hover:bg-gray-100"
           >
             <SettingsIcon className="h-5 w-5" />
@@ -143,7 +145,7 @@ export default function Layout({
           </div>
           <div className="flex items-center gap-2">
             <button
-              onClick={() => setSettingsOpen(true)}
+              onClick={() => setMenuOpen(false)}
               className="p-2 rounded-md text-gray-600 hover:bg-gray-100 lg:hidden"
               aria-label="Settings"
             >
@@ -155,7 +157,7 @@ export default function Layout({
                 type="password"
                 placeholder="••••••••"
                 className="w-32 text-xs border border-gray-300 rounded px-2 py-1 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                value={api.getApiKey() ?? ''}
+                value={getApiKey() ?? ''}
                 onChange={(e) => {
                   setApiKey(e.target.value);
                   setApiKeySet(Boolean(e.target.value));

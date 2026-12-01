@@ -40,3 +40,29 @@ export type Stats = {
 };
 
 export type Locale = 'en' | 'ar' | 'fr' | 'de';
+
+export type AnalyticsTotals = {
+  status: string;
+  cnt: number;
+};
+
+export type AnalyticsByPlatform = {
+  platform: string;
+  status: string;
+  cnt: number;
+};
+
+export type AnalyticsRecent = {
+  platform: string;
+  status: string;
+  platformPostId: string | null;
+  createdAt: string;
+};
+
+export type AnalyticsResponse = {
+  from: string;
+  to: string;
+  totals: AnalyticsTotals[];
+  byPlatform: AnalyticsByPlatform[];
+  recent: AnalyticsRecent[];
+};

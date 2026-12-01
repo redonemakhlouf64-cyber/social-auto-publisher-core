@@ -6,34 +6,34 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { PinterestAdapter } from '../../src/adapters/pinterest';
 import { NotConfiguredError } from '../../src/adapters/base';
 
-const origFetch = global.fetch;
+const origFetch = globalThis.fetch;
 
 function mockFetch(handler: (url: string, init?: any) => Promise<Response>) {
-  global.fetch = async (input: any, init?: any) => {
+  globalThis.fetch = async (input: any, init?: any) => {
     const url = typeof input === 'string' ? input : String(input.url ?? input);
     return handler(url, init);
   };
 }
 
-afterEach(() => { global.fetch = origFetch; });
+afterEach(() => { globalThis.fetch = origFetch; });
 
 function envWithCreds() {
   return { PINTEREST_APP_ID: 'pin-app-id', PINTEREST_APP_SECRET: 'pin-app-secret', APP_URL: 'http://localhost:8788' };
 }
 
 describe('PinterestAdapter', () => {
-  it('throws NotConfiguredError when credentials are missing', () => {
+  it('throws NotConfiguredError when credentials are missing', async () => {
     const a = new PinterestAdapter({} as any);
-    expect(() => a.connect('state')).toThrow(NotConfiguredError);
+    await expect(a.connect('state')).rejects.toThrow(NotConfiguredError);
   });
 
-  it('connect returns Pinterest OAuth URL with required scopes', () => {
+  it('connect returns Pinterest OAuth URL with required scopes', async () => {
     const a = new PinterestAdapter(envWithCreds());
-    const { authorizationUrl } = a.connect('state-xyz');
+    const { authorizationUrl } = await a.connect('state-xyz');
     expect(authorizationUrl).toContain('pinterest.com/oauth/');
     expect(authorizationUrl).toContain('client_id=pin-app-id');
-    expect(authorizationUrl).toContain('boards:write');
-    expect(authorizationUrl).toContain('pins:write');
+    expect(authorizationUrl).toContain('boards%3Awrite');
+    expect(authorizationUrl).toContain('pins%3Awrite');
   });
 
   it('handleCallback exchanges code and identifies account', async () => {
@@ -74,7 +74,7 @@ describe('PinterestAdapter', () => {
       metadata: JSON.stringify({ selectedBoardId: 'board-1' }),
     };
     const post: any = { id: 'p1', body: 'Beautiful pin description', title: 'My Pin Title' };
-    const target: any = { id: 't1', postId: 'p1', accountId: 'acc-1', platform: 'pinterest' };
+    const target: any = { id: 't1', postId: 'p1', accountId: 'acc-1', platform: 'pinterest', retryCount: 0, maxRetries: 5, createdAt: '', updatedAt: '' };
     const media = [{ filename: 'pin.png', contentType: 'image/png', data: new Uint8Array([1, 2, 3]), r2Url: null }];
     const result = await a.publish({ account, post, target, media });
     expect(result.status).toBe('success');

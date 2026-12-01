@@ -2,34 +2,34 @@
  * Facebook Pages adapter tests with mocked fetch.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import { FacebookAdapter } from '../../src/adapters/facebook';
 import { NotConfiguredError } from '../../src/adapters/base';
 
-const origFetch = global.fetch;
+const origFetch = globalThis.fetch;
 
 function mockFetch(handler: (url: string, init?: any) => Promise<Response>) {
-  global.fetch = async (input: any, init?: any) => {
+  globalThis.fetch = async (input: any, init?: any) => {
     const url = typeof input === 'string' ? input : String(input.url ?? input);
     return handler(url, init);
   };
 }
 
-afterEach(() => { global.fetch = origFetch; });
+afterEach(() => { globalThis.fetch = origFetch; });
 
 function envWithCreds() {
   return { FACEBOOK_APP_ID: 'app-id', FACEBOOK_APP_SECRET: 'app-secret', APP_URL: 'http://localhost:8788' };
 }
 
 describe('FacebookAdapter', () => {
-  it('throws NotConfiguredError when credentials are missing', () => {
+  it('throws NotConfiguredError when credentials are missing', async () => {
     const a = new FacebookAdapter({} as any);
-    expect(() => a.connect('state')).toThrow(NotConfiguredError);
+    await expect(a.connect('state')).rejects.toThrow(NotConfiguredError);
   });
 
-  it('connect returns Meta OAuth dialog URL with correct scopes', () => {
+  it('connect returns Meta OAuth dialog URL with correct scopes', async () => {
     const a = new FacebookAdapter(envWithCreds());
-    const { authorizationUrl } = a.connect('state-abc');
+    const { authorizationUrl } = await a.connect('state-abc');
     expect(authorizationUrl).toContain('facebook.com/v21.0/dialog/oauth');
     expect(authorizationUrl).toContain('client_id=app-id');
     expect(authorizationUrl).toContain('scope=');
@@ -55,8 +55,9 @@ describe('FacebookAdapter', () => {
     expect(result.accessToken).toBe('page-token-456');
     expect(result.platformAccountId).toBe('page-1');
     expect(result.platformAccountName).toBe('My Page');
-    expect(tokenBody).toContain('code=auth-code-123');
-    expect(tokenBody).toContain('client_secret=app-secret');
+    const bodyStr = String(tokenBody);
+    expect(bodyStr).toContain('code=auth-code-123');
+    expect(bodyStr).toContain('client_secret=app-secret');
   });
 
   it('publishes a text post to /feed', async () => {
@@ -72,7 +73,7 @@ describe('FacebookAdapter', () => {
       accessTokenEncrypted: 'page-token-456', metadata: JSON.stringify({ pageAccessToken: 'page-token-456' }),
     };
     const post: any = { id: 'p1', body: 'Hello Facebook', title: null };
-    const target: any = { id: 't1', postId: 'p1', accountId: 'acc-1', platform: 'facebook' };
+    const target: any = { id: 't1', postId: 'p1', accountId: 'acc-1', platform: 'facebook', retryCount: 0, maxRetries: 5, createdAt: '', updatedAt: '' };
     const result = await a.publish({ account, post, target, media: [] });
     expect(result.status).toBe('success');
     expect(result.platformPostId).toBe('post-777');

@@ -2,6 +2,7 @@
  * /api/v1/posts — posts CRUD and publishing.
  */
 
+import type { Env, PostStatus } from '../../types';
 import { Router } from './router';
 import { json } from './router';
 import { withAuthAndRateLimit } from '../middleware';
@@ -10,20 +11,18 @@ import { Scheduler } from '../../services/scheduler';
 import { Database } from '../../db';
 import { AdapterRegistry } from '../../adapters/registry';
 
-export function postsRoutes(env: { ENCRYPTION_KEY?: string; DEFAULT_TIMEZONE?: string; [key: string]: unknown }) {
-  const encSecret = env.ENCRYPTION_KEY ?? '';
+export function postsRoutes(env: Env) {
   const r = new Router();
 
   const makeScheduler = (db: Database) => new Scheduler(
     db,
-    new AdapterRegistry(env as any),
-    { DEFAULT_TIMEZONE: env.DEFAULT_TIMEZONE },
+    new AdapterRegistry(env),
   );
 
-  r.get('/', async (req, ctx) => {
-    return withAuthAndRateLimit(env as any, req, async (_req, c) => {
-      const url = new URL(_req.url);
-      const status = url.searchParams.get('status') as any;
+  r.get('/', async (_req, _ctx) => {
+    return withAuthAndRateLimit(env, _req, async (_innerReq, c) => {
+      const url = new URL(_innerReq.url);
+      const status = url.searchParams.get('status') as PostStatus | undefined;
       const limit = parseInt(url.searchParams.get('limit') || '50', 10);
       const offset = parseInt(url.searchParams.get('offset') || '0', 10);
       const svc = new PostService(c.db, makeScheduler(c.db));
@@ -32,9 +31,9 @@ export function postsRoutes(env: { ENCRYPTION_KEY?: string; DEFAULT_TIMEZONE?: s
     });
   });
 
-  r.post('/', async (req, ctx) => {
-    return withAuthAndRateLimit(env as any, req, async (_req, c) => {
-      const body = await parsePostBody(_req);
+  r.post('/', async (_req, _ctx) => {
+    return withAuthAndRateLimit(env, _req, async (_innerReq, c) => {
+      const body = await parsePostBody(_innerReq);
       const svc = new PostService(c.db, makeScheduler(c.db));
       const result = await svc.createPost({
         userId: c.userId,
@@ -54,8 +53,8 @@ export function postsRoutes(env: { ENCRYPTION_KEY?: string; DEFAULT_TIMEZONE?: s
     });
   });
 
-  r.get('/:id', async (req, ctx) => {
-    return withAuthAndRateLimit(env as any, req, async (_req, c) => {
+  r.get('/:id', async (_req, ctx) => {
+    return withAuthAndRateLimit(env, _req, async (_innerReq, c) => {
       const svc = new PostService(c.db, makeScheduler(c.db));
       const post = await svc.getPost(ctx.params.id);
       if (!post || post.userId !== c.userId) {
@@ -65,9 +64,9 @@ export function postsRoutes(env: { ENCRYPTION_KEY?: string; DEFAULT_TIMEZONE?: s
     });
   });
 
-  r.patch('/:id', async (req, ctx) => {
-    return withAuthAndRateLimit(env as any, req, async (_req, c) => {
-      const body = await parsePatchBody(_req);
+  r.patch('/:id', async (_req, ctx) => {
+    return withAuthAndRateLimit(env, _req, async (_innerReq, c) => {
+      const body = await parsePatchBody(_innerReq);
       const svc = new PostService(c.db, makeScheduler(c.db));
       const post = await svc.getPost(ctx.params.id);
       if (!post || post.userId !== c.userId) {
@@ -78,8 +77,8 @@ export function postsRoutes(env: { ENCRYPTION_KEY?: string; DEFAULT_TIMEZONE?: s
     });
   });
 
-  r.delete('/:id', async (req, ctx) => {
-    return withAuthAndRateLimit(env as any, req, async (_req, c) => {
+  r.delete('/:id', async (_req, ctx) => {
+    return withAuthAndRateLimit(env, _req, async (_innerReq, c) => {
       const svc = new PostService(c.db, makeScheduler(c.db));
       const post = await svc.getPost(ctx.params.id);
       if (!post || post.userId !== c.userId) {
@@ -90,24 +89,24 @@ export function postsRoutes(env: { ENCRYPTION_KEY?: string; DEFAULT_TIMEZONE?: s
     });
   });
 
-  r.post('/:id/publish', async (req, ctx) => {
-    return withAuthAndRateLimit(env as any, req, async (_req, c) => {
+  r.post('/:id/publish', async (_req, ctx) => {
+    return withAuthAndRateLimit(env, _req, async (_innerReq, c) => {
       const svc = new PostService(c.db, makeScheduler(c.db));
       const result = await svc.publishNow(ctx.params.id, c.userId);
       return json({ ok: true, ...result });
     });
   });
 
-  r.post('/:id/schedule', async (req, ctx) => {
-    return withAuthAndRateLimit(env as any, req, async (_req, c) => {
-      const body = await parseScheduleBody(_req);
+  r.post('/:id/schedule', async (_req, ctx) => {
+    return withAuthAndRateLimit(env, _req, async (_innerReq, c) => {
+      const body = await parseScheduleBody(_innerReq);
       const svc = new PostService(c.db, makeScheduler(c.db));
       const post = await svc.getPost(ctx.params.id);
       if (!post || post.userId !== c.userId) {
         return json({ error: { code: 'NOT_FOUND', message: 'Post not found.' } }, 404);
       }
       await svc.updatePost(ctx.params.id, { status: 'scheduled', scheduledAt: body.scheduledAt });
-      const scheduler = new Scheduler(c.db, new AdapterRegistry(env as any), { DEFAULT_TIMEZONE: env.DEFAULT_TIMEZONE });
+      const scheduler = new Scheduler(c.db, new AdapterRegistry(env));
       const jobIds = await scheduler.createJobsForPost(ctx.params.id);
       return json({ ok: true, jobIds });
     });

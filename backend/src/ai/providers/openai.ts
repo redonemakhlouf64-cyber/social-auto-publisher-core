@@ -3,14 +3,16 @@
  * Endpoint: https://api.openai.com/v1/chat/completions
  */
 
-import type { AIGenerateOpts } from '../../../types';
+import type { AIGenerateOpts } from '../../types';
 import { BaseAIProvider, AIProviderError, NotConfiguredProviderError } from './base';
 
 export class OpenAIProvider extends BaseAIProvider {
   readonly id = 'openai';
   readonly name = 'OpenAI';
 
-  constructor(private readonly apiKey?: string, private readonly baseUrl = 'https://api.openai.com/v1') {}
+  constructor(private readonly apiKey?: string, private readonly baseUrl = 'https://api.openai.com/v1') {
+    super();
+  }
 
   async generateText(prompt: string, opts?: AIGenerateOpts): Promise<string> {
     if (!this.apiKey) throw new NotConfiguredProviderError(this.id);

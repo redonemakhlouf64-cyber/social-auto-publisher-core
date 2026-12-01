@@ -3,7 +3,7 @@
  * platform-differentiated output.
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { AIEngine } from '../../src/ai/engine';
 import { NotConfiguredProviderError } from '../../src/ai/providers/base';
 
@@ -15,7 +15,13 @@ class FakeProvider {
   async generateText(prompt: string) {
     this.calls.push(prompt);
     if (this.shouldFail) throw new Error('provider down');
-    return `FAKE(${prompt.slice(0, 20)}...)`;
+    if (prompt.includes('Adapt the following article')) {
+      return 'FAKE(X: short punchy post. Facebook Pages: warm community post. Pinterest: inspirational pin post.)';
+    }
+    let platform = 'x';
+    if (prompt.includes('Write ONE facebook post')) platform = 'facebook';
+    else if (prompt.includes('Write ONE pinterest post')) platform = 'pinterest';
+    return `FAKE(${platform.toUpperCase()}:${prompt.slice(0, 15)}...)`;
   }
 }
 
