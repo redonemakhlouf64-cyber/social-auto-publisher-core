@@ -2,8 +2,15 @@ name: Cloudflare Diagnostics
 
 # Read-only diagnostics for deployment credentials and resources.
 # Never prints the API token. Safe to run manually.
+# Set probe_worker=true to additionally test temporary Worker upload/delete
+# permissions (the probe Worker is removed at the end of the run).
 on:
   workflow_dispatch:
+    inputs:
+      probe_worker:
+        description: "Test temporary Worker upload/delete permissions"
+        type: boolean
+        default: false
 
 jobs:
   diagnose:
@@ -62,3 +69,38 @@ jobs:
           curl -sS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
             "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts" \
             | jq '{success, errors, scripts: [.result[]? | {id}]}'
+
+      - name: Workers secrets access
+        run: |
+          echo "## Workers secrets endpoint access"
+          for script in gameash-proxy social-auto-publisher-core; do
+            body="$(mktemp)"
+            code=$(curl -sS -o "$body" -w '%{http_code}' \
+              -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+              "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$script/secrets")
+            echo "$script: HTTP $code"
+            jq -c '{success, errors}' "$body" || true
+            rm -f "$body"
+          done
+
+      - name: Workers write probe
+        if: ${{ inputs.probe_worker == true }}
+        run: |
+          set -euo pipefail
+          name="sap-deploy-probe-${{ github.run_id }}"
+          cat > probe.js <<'EOF'
+          export default { async fetch() { return new Response("ok"); } };
+          EOF
+          body="$(mktemp)"
+          code=$(curl -sS -o "$body" -w '%{http_code}' -X PUT \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            -F 'metadata={"main_module":"probe.js","compatibility_date":"2026-11-30"};type=application/json' \
+            -F 'probe.js=@probe.js;type=application/javascript+module' \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$name")
+          echo "Temporary Worker upload HTTP $code"
+          jq -c '{success, errors}' "$body" || true
+          del=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$name")
+          echo "Temporary Worker delete HTTP $del"
+          rm -f "$body"
