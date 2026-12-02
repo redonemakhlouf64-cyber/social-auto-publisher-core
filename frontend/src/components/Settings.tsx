@@ -4,14 +4,14 @@
 
 import { useState } from 'react';
 import { Card, CardTitle, CardContent, Input, Textarea, Button } from './ui';
-import { api, setApiKey, getApiKey } from '../api';
+import { api, setApiKey, getApiKey, verifyApiKey } from '../api';
 import { t } from '../i18n';
 import { Locale } from '../i18n';
 
 const DEFAULT_PROVIDER_KEY = 'sap_default_provider';
 const BRAND_VOICE_KEY = 'sap_brand_voice';
 
-export default function Settings({ locale }: { locale: Locale }) {
+export default function Settings({ locale, onApiKeyChange }: { locale: Locale; onApiKeyChange?: (set: boolean) => void }) {
   const [apiKey, setApiKeyState] = useState(getApiKey() ?? '');
   const [defaultProvider, setDefaultProviderState] = useState(
     (typeof localStorage !== 'undefined' && localStorage.getItem(DEFAULT_PROVIDER_KEY)) || 'openai',
@@ -35,13 +35,26 @@ export default function Settings({ locale }: { locale: Locale }) {
   };
 
   const saveApiKey = async () => {
-    if (!apiKey) return;
-    setApiKey(apiKey);
+    const cleaned = apiKey.trim();
+    if (!cleaned) {
+      setMessage('Enter the Worker SAP_API_KEY.');
+      setMessageType('error');
+      return;
+    }
     try {
-      const p = await api.ai.providers();
-      setProviders(p);
-      setMessage('API key saved.');
+      // Verify before persisting, and use an auth-only endpoint. Calling the
+      // AI providers endpoint here would falsely fail when no AI key is set.
+      await verifyApiKey(cleaned);
+      setApiKey(cleaned);
+      setApiKeyState(cleaned);
+      onApiKeyChange?.(true);
+      setMessage('API key saved and verified.');
       setMessageType('success');
+      try {
+        setProviders(await api.ai.providers());
+      } catch {
+        setProviders(null);
+      }
     } catch (err: any) {
       setMessage(err.message);
       setMessageType('error');

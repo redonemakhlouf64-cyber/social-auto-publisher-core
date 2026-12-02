@@ -5,23 +5,76 @@
  */
 
 const API_BASE = import.meta.env.VITE_API_URL ?? '';
+const STORAGE_KEY = 'sap_api_key';
 
-let apiKey = typeof localStorage !== 'undefined' ? localStorage.getItem('sap_api_key') : null;
+function normalizeKey(key: string): string {
+  // Copying a key from a terminal or password manager often includes a
+  // trailing newline/space. D1 auth hashes the exact bytes, so trim here.
+  return key.trim();
+}
+
+let apiKey: string | null = typeof localStorage !== 'undefined'
+  ? normalizeKey(localStorage.getItem(STORAGE_KEY) ?? '') || null
+  : null;
+
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(handler: (() => void) | null) {
+  unauthorizedHandler = handler;
+}
 
 export function setApiKey(key: string) {
-  apiKey = key;
-  if (typeof localStorage !== 'undefined') localStorage.setItem('sap_api_key', key);
+  const normalized = normalizeKey(key);
+  apiKey = normalized || null;
+  if (typeof localStorage !== 'undefined') {
+    if (normalized) localStorage.setItem(STORAGE_KEY, normalized);
+    else localStorage.removeItem(STORAGE_KEY);
+  }
+}
+
+export function clearApiKey() {
+  setApiKey('');
 }
 
 export function getApiKey(): string | null {
   return apiKey;
 }
 
+/**
+ * Validate a key before saving it. Uses an authenticated, read-only endpoint
+ * and deliberately does not trigger the global unauthorized handler so the
+ * setup screen can show the error in place.
+ */
+export async function verifyApiKey(key: string): Promise<void> {
+  const cleaned = normalizeKey(key);
+  if (!cleaned) throw new Error('Enter the Worker SAP_API_KEY.');
+  const res = await fetch(`${API_BASE}/api/v1/accounts`, {
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${cleaned}`,
+    },
+  });
+  if (res.status === 401) {
+    throw new Error('Unauthorized — the API key was rejected. Check the Worker SAP_API_KEY.');
+  }
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw new Error(`API error ${res.status}: ${body.slice(0, 200)}`);
+  }
+}
+
 async function request(path: string, opts: RequestInit = {}): Promise<Response> {
+  // Health is public; every other endpoint requires the key.
+  if (!apiKey && !path.startsWith('/api/v1/health')) {
+    throw new Error('API key is not set. Enter the Worker SAP_API_KEY in Settings.');
+  }
   const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(opts.headers as Record<string, string>) };
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
   const res = await fetch(`${API_BASE}${path}`, { ...opts, headers });
-  if (res.status === 401) throw new Error('Unauthorized — check your API key.');
+  if (res.status === 401) {
+    unauthorizedHandler?.();
+    throw new Error('Unauthorized — the API key was rejected. Re-enter the Worker SAP_API_KEY.');
+  }
   if (!res.ok) {
     const body = await res.text().catch(() => '');
     throw new Error(`API error ${res.status}: ${body.slice(0, 200)}`);

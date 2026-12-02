@@ -4,7 +4,6 @@ import {
   Menu, X, Shield,
 } from 'lucide-react';
 import { t, LOCALE_NAMES, Locale } from '../i18n';
-import { getApiKey, setApiKey } from '../api';
 
 type View = 'overview' | 'studio' | 'calendar' | 'accounts' | 'queue' | 'analytics' | 'settings';
 
@@ -15,7 +14,6 @@ type Props = {
   setLocale: (l: Locale) => void;
   setDir: (d: 'ltr' | 'rtl') => void;
   apiKeySet: boolean;
-  setApiKeySet: (v: boolean) => void;
 };
 
 const ICONS: Record<View, any> = {
@@ -45,7 +43,6 @@ export default function Layout({
   setLocale,
   setDir,
   apiKeySet,
-  setApiKeySet,
 }: Props) {
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -79,7 +76,10 @@ export default function Layout({
             return (
               <button
                 key={key}
-                onClick={() => setView(key as View)}
+                onClick={() => {
+                  setView(key as View);
+                  setMenuOpen(false);
+                }}
                 className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition ${
                   view === key
                     ? 'bg-blue-600 text-white'
@@ -109,7 +109,10 @@ export default function Layout({
             ))}
           </div>
           <button
-            onClick={() => setMenuOpen(false)}
+            onClick={() => {
+              setView('settings');
+              setMenuOpen(false);
+            }}
             className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-gray-600 hover:bg-gray-100"
           >
             <SettingsIcon className="h-5 w-5" />
@@ -145,7 +148,10 @@ export default function Layout({
           </div>
           <div className="flex items-center gap-2">
             <button
-              onClick={() => setMenuOpen(false)}
+              onClick={() => {
+                setView('settings');
+                setMenuOpen(false);
+              }}
               className="p-2 rounded-md text-gray-600 hover:bg-gray-100 lg:hidden"
               aria-label="Settings"
             >
@@ -153,20 +159,17 @@ export default function Layout({
             </button>
             <div className="hidden lg:flex items-center gap-2 px-3 py-1.5 bg-white border border-gray-200 rounded-md">
               <span className="text-xs text-gray-500">{t(locale, 'apiKey')}:</span>
-              <input
-                type="password"
-                placeholder="••••••••"
-                className="w-32 text-xs border border-gray-300 rounded px-2 py-1 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                value={getApiKey() ?? ''}
-                onChange={(e) => {
-                  setApiKey(e.target.value);
-                  setApiKeySet(Boolean(e.target.value));
-                }}
-              />
               {apiKeySet ? (
-                <span className="text-xs text-green-600 flex items-center gap-1"><Shield className="h-3 w-3" /> set</span>
+                <span className="text-xs text-green-600 flex items-center gap-1">
+                  <Shield className="h-3 w-3" /> set
+                </span>
               ) : (
-                <span className="text-xs text-red-600">{t(locale, 'error')}</span>
+                <button
+                  onClick={() => setView('settings')}
+                  className="text-xs text-red-600 underline hover:text-red-700"
+                >
+                  not set — configure
+                </button>
               )}
             </div>
           </div>

@@ -130,6 +130,7 @@ export function Button({
   disabled,
   className = '',
   size = 'md',
+  type = 'button',
 }: {
   children: React.ReactNode;
   onClick?: () => void;
@@ -137,6 +138,7 @@ export function Button({
   disabled?: boolean;
   className?: string;
   size?: 'sm' | 'md' | 'lg';
+  type?: 'button' | 'submit';
 }) {
   const variants: Record<string, string> = {
     primary: 'bg-blue-600 text-white hover:bg-blue-700',
@@ -151,6 +153,7 @@ export function Button({
   };
   return (
     <button
+      type={type}
       onClick={onClick}
       disabled={disabled}
       className={`inline-flex items-center justify-center gap-2 rounded-lg font-medium transition ${variants[variant]} ${sizes[size] ?? 'px-4 py-2 text-sm'} ${disabled ? 'opacity-50 cursor-not-allowed' : ''} ${className}`}
