@@ -28,6 +28,7 @@ import type {
 import { AdapterRegistry } from '../adapters/registry';
 import { RateLimitError, AdapterError, UncertainPublishError } from '../adapters/base';
 import { encrypt } from '../crypto';
+import { sanitizeErrorCode, sanitizeErrorText } from '../security/redact';
 
 const BASE_DELAY_MS = 60_000; // 1 minute
 const MAX_ATTEMPTS = 5;
@@ -290,13 +291,13 @@ export class Scheduler {
           errorMessage: null,
           uncertainAt: null,
         });
-      } catch (err) {
+      } catch {
         return this.handleJobFailure(
           job,
           new UncertainPublishError(
             job.platform,
             'PERSISTENCE_UNCERTAIN',
-            `Platform publish succeeded but the local result could not be persisted: ${err instanceof Error ? err.message : String(err)}`,
+            'Platform publish succeeded but the local result could not be persisted. Operator reconciliation is required.',
           ),
           { attempt, forceUncertain: true },
         );
@@ -323,8 +324,8 @@ export class Scheduler {
     opts: { attempt?: number; platformInvoked?: boolean; forceUncertain?: boolean } = {},
   ): Promise<{ processed: boolean; skipped: boolean }> {
     const attempt = opts.attempt ?? (job.attempt ?? 0) + 1;
-    const errorMessage = err instanceof Error ? err.message : String(err);
-    const errorCode = err instanceof AdapterError ? err.code : 'UNKNOWN';
+    const errorMessage = sanitizeErrorText(err instanceof Error ? err.message : String(err));
+    const errorCode = sanitizeErrorCode(err instanceof AdapterError ? err.code : 'UNKNOWN');
     const uncertain = opts.forceUncertain || isUncertainFailure(err)
       || Boolean(opts.platformInvoked && !(err instanceof AdapterError));
     const retryable = !uncertain && (err instanceof RateLimitError || (err instanceof AdapterError ? err.retryable : true));
@@ -445,7 +446,7 @@ export class Scheduler {
     try {
       await this.db.completeJob(job.id);
     } catch (err) {
-      console.error('Failed to mark publish job completed; stale-lock recovery will retry', err);
+      console.error('Failed to mark publish job completed; stale-lock recovery will retry', sanitizeErrorText(err));
     }
     try {
       await this.db.writePublishLog({
@@ -458,7 +459,7 @@ export class Scheduler {
         attempt,
       });
     } catch (err) {
-      console.error('Failed to write publish success log', err);
+      console.error('Failed to write publish success log', sanitizeErrorText(err));
     }
     try {
       await this.db.writeDeliveryAttempt({
@@ -473,7 +474,7 @@ export class Scheduler {
       });
       await this.db.closeOpenDeliveryAttempts(job.id, 'success');
     } catch (err) {
-      console.error('Failed to write delivery success history', err);
+      console.error('Failed to write delivery success history', sanitizeErrorText(err));
     }
     try {
       await this.db.writeAuditLog({
@@ -484,12 +485,12 @@ export class Scheduler {
         metadata: { platform: job.platform, platformPostId: result.platformPostId },
       });
     } catch (err) {
-      console.error('Failed to write publish success audit', err);
+      console.error('Failed to write publish success audit', sanitizeErrorText(err));
     }
     try {
       await this.maybeFinalizePost(job.post.id);
     } catch (err) {
-      console.error('Failed to finalize post after publish success', err);
+      console.error('Failed to finalize post after publish success', sanitizeErrorText(err));
     }
   }
 

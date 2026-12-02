@@ -47,7 +47,7 @@ class SqlitePreparedStatement {
 
   async run(): Promise<{ success: boolean; results: unknown[]; meta: { changes: number } }> {
     const statement = this.sqlite.prepare(this.sql);
-    if (/^\s*(SELECT|WITH|PRAGMA|EXPLAIN)\b/i.test(this.sql)) {
+    if (/^\s*(SELECT|WITH|PRAGMA|EXPLAIN)\b/i.test(this.sql) || /\bRETURNING\b/i.test(this.sql)) {
       return {
         success: true,
         results: statement.all(...this.params),

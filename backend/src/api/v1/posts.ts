@@ -9,7 +9,7 @@ import { PostService } from '../../services/posts';
 import { Scheduler } from '../../services/scheduler';
 import { Database } from '../../db';
 import { AdapterRegistry } from '../../adapters/registry';
-import { normalisePostPayload } from '../../services/publishing';
+import { normalisePostPatch, normalisePostPayload } from '../../services/publishing';
 
 export function postsRoutes(env: Env) {
   const r = new Router();
@@ -73,16 +73,15 @@ export function postsRoutes(env: Env) {
       if (post.status === 'publishing' || post.status === 'published') {
         throw new ApiError(409, 'POST_LOCKED', 'Publishing and published posts cannot be edited.');
       }
-      if (body.status !== undefined && body.status !== 'scheduled') {
-        throw new ApiError(400, 'INVALID_STATUS', 'Only status=scheduled is supported for updates. Create a new draft instead.');
-      }
-      if (body.status === 'scheduled' && (!body.scheduledAt || Number.isNaN(Date.parse(body.scheduledAt)))) {
-        throw new ApiError(400, 'MISSING_SCHEDULED_AT', 'scheduledAt must be an ISO-8601 timestamp when scheduling.');
-      }
-      const allowed = ['title', 'body', 'status', 'scheduledAt', 'language', 'brandVoice', 'mediaIds', 'aiPrompt', 'platformOverrides'];
-      const updates: Record<string, unknown> = {};
-      for (const key of allowed) if (body[key] !== undefined) updates[key] = body[key];
-      await svc.updatePost(ctx.params.id, updates as any);
+      const targets = await c.db.listTargetsByPost(post.id);
+      const updates = await normalisePostPatch({
+        db: c.db,
+        userId: c.userId,
+        post,
+        targets,
+        payload: body,
+      });
+      await svc.updatePost(ctx.params.id, updates);
       return json({ ok: true });
     });
   });
@@ -136,6 +135,48 @@ export function postsRoutes(env: Env) {
       await svc.updatePost(ctx.params.id, { status: 'scheduled', scheduledAt: body.scheduledAt });
       const jobIds = await scheduler(c.db).createJobsForPost(ctx.params.id);
       return json({ ok: true, jobIds });
+    });
+  });
+
+  r.post('/:id/deliveries/:targetId/reconcile', async (_req, ctx) => {
+    return withAuthAndRateLimit(env, _req, async (_innerReq, c) => {
+      const body = await readJson(_innerReq);
+      const svc = service(c.db);
+      const post = await svc.getPost(ctx.params.id);
+      if (!post || post.userId !== c.userId) throw new ApiError(404, 'NOT_FOUND', 'Post not found.');
+      const target = await c.db.getTarget(ctx.params.targetId);
+      if (!target || target.postId !== post.id) throw new ApiError(404, 'NOT_FOUND', 'Delivery not found.');
+      if (target.status === 'publishing') {
+        throw new ApiError(409, 'ACTIVE_DELIVERY', 'A publish attempt is currently in progress.');
+      }
+      if (target.uncertainAt && body.confirmUncertain !== true) {
+        throw new ApiError(
+          409,
+          'UNCERTAIN_DELIVERY',
+          'Confirm the platform post ID only after checking the platform. Send confirmUncertain=true to reconcile.',
+        );
+      }
+      if (typeof body.platformPostId !== 'string' || !body.platformPostId.trim() || body.platformPostId.length > 200) {
+        throw new ApiError(400, 'INVALID_PLATFORM_POST_ID', 'platformPostId must be a non-empty string of 200 characters or fewer.');
+      }
+      let platformUrl: string | null = null;
+      if (body.platformUrl !== undefined && body.platformUrl !== null) {
+        if (typeof body.platformUrl !== 'string') {
+          throw new ApiError(400, 'INVALID_PLATFORM_URL', 'platformUrl must be an http or https URL.');
+        }
+        try {
+          const url = new URL(body.platformUrl);
+          if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error('bad protocol');
+          platformUrl = url.toString();
+        } catch {
+          throw new ApiError(400, 'INVALID_PLATFORM_URL', 'platformUrl must be an http or https URL.');
+        }
+      }
+      const reconciled = await svc.reconcileDelivery(post.id, c.userId, target.id, {
+        platformPostId: body.platformPostId,
+        platformUrl,
+      });
+      return json({ ok: true, target: reconciled });
     });
   });
 

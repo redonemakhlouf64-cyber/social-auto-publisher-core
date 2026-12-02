@@ -5,6 +5,7 @@
 
 import type { PublishResult, Platform } from '../types';
 import { decrypt } from '../crypto';
+import { sanitizeErrorText, sanitizeRawResponse } from '../security/redact';
 
 export class AdapterError extends Error {
   constructor(
@@ -99,8 +100,8 @@ export function failResult(
     platformPostId: null,
     platformUrl: null,
     errorCode: code,
-    errorMessage: err.message,
-    rawResponse: err instanceof AdapterError ? (err.raw ? JSON.stringify(err.raw) : null) : null,
+    errorMessage: sanitizeErrorText(err.message),
+    rawResponse: err instanceof AdapterError ? sanitizeRawResponse(err.raw) : null,
   };
 }
 

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { FakeD1Database } from './mocks/d1';
 import { Database } from '../src/db';
 import { PostService } from '../src/services/posts';
-import { normalisePostPayload } from '../src/services/publishing';
+import { normalisePostPatch, normalisePostPayload } from '../src/services/publishing';
 import { Scheduler, DueJobWithContext } from '../src/services/scheduler';
 import { AdapterRegistry } from '../src/adapters/registry';
 import { AdapterError } from '../src/adapters/base';
@@ -238,5 +238,165 @@ describe('unified publishing', () => {
     expect(result.blocked).toBe(true);
     expect(result.jobIds).toEqual([]);
     expect((await db.getPost(created.post.id))?.status).toBe('failed');
+  });
+
+  it('validates PATCH media ownership and rejects foreign or missing media', async () => {
+    seed(db, [account('x')]);
+    const fake = (db as any).db as FakeD1Database;
+    fake.seed('media', [
+      { id: 'media-owner', user_id: 'owner', filename: 'owner.jpg', content_type: 'image/jpeg', size_bytes: 10, r2_key: 'media/owner/x/owner.jpg', r2_url: 'https://example.com/owner.jpg' },
+      { id: 'media-other', user_id: 'other', filename: 'other.jpg', content_type: 'image/jpeg', size_bytes: 10, r2_key: 'media/other/x/other.jpg', r2_url: 'https://example.com/other.jpg' },
+    ]);
+    const svc = new PostService(db, makeScheduler(db, new Map<Platform, any>([['x', new OkAdapter()]])));
+    const created = await svc.createPost(
+      await normalisePostPayload(db, 'owner', { text: 'Hello', platforms: ['x'], idempotencyKey: 'patch-media-1' }),
+    );
+    const targets = await db.listTargetsByPost(created.post.id);
+
+    await expect(
+      normalisePostPatch({
+        db,
+        userId: 'owner',
+        post: created.post,
+        targets,
+        payload: { mediaIds: ['media-other'] },
+      }),
+    ).rejects.toMatchObject({ code: 'MEDIA_NOT_FOUND' });
+
+    await expect(
+      normalisePostPatch({
+        db,
+        userId: 'other',
+        post: created.post,
+        targets,
+        payload: { mediaIds: ['media-owner'] },
+      }),
+    ).rejects.toMatchObject({ code: 'MEDIA_NOT_FOUND' });
+
+    await expect(
+      normalisePostPatch({
+        db,
+        userId: 'owner',
+        post: created.post,
+        targets,
+        payload: { mediaIds: ['missing-media'] },
+      }),
+    ).rejects.toMatchObject({ code: 'MEDIA_NOT_FOUND' });
+  });
+
+  it('strictly validates PATCH fields and platform overrides', async () => {
+    seed(db, [account('x')]);
+    const svc = new PostService(db, makeScheduler(db, new Map<Platform, any>([['x', new OkAdapter()]])));
+    const created = await svc.createPost(
+      await normalisePostPayload(db, 'owner', { text: 'Hello', platforms: ['x'], idempotencyKey: 'patch-schema-1' }),
+    );
+    const targets = await db.listTargetsByPost(created.post.id);
+
+    await expect(
+      normalisePostPatch({
+        db,
+        userId: 'owner',
+        post: created.post,
+        targets,
+        payload: { mediaIds: 'media-1' },
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_MEDIA' });
+
+    await expect(
+      normalisePostPatch({
+        db,
+        userId: 'owner',
+        post: created.post,
+        targets,
+        payload: { platformOverrides: { x: { link: 'javascript:alert(1)' } } },
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_URL' });
+
+    await expect(
+      normalisePostPatch({
+        db,
+        userId: 'owner',
+        post: created.post,
+        targets,
+        payload: { platformOverrides: { x: { text: 'a'.repeat(281) } } },
+      }),
+    ).rejects.toMatchObject({ code: 'PLATFORM_VALIDATION' });
+
+    await expect(
+      normalisePostPatch({
+        db,
+        userId: 'owner',
+        post: created.post,
+        targets,
+        payload: { body: 'Updated', idempotencyKey: 'not-allowed' },
+      }),
+    ).rejects.toMatchObject({ code: 'UNSUPPORTED_FIELD' });
+
+    await expect(
+      normalisePostPatch({
+        db,
+        userId: 'owner',
+        post: created.post,
+        targets,
+        payload: { platformOverrides: { x: { unexpected: 'value' } } },
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_OVERRIDE' });
+  });
+
+  it('reconciles an uncertain delivery with an operator-supplied platform ID', async () => {
+    seed(db, [account('x')]);
+    const scheduler = makeScheduler(db, new Map<Platform, any>([['x', new OkAdapter()]]));
+    const svc = new PostService(db, scheduler);
+    const created = await svc.createPost(
+      await normalisePostPayload(db, 'owner', { text: 'Hello', platforms: ['x'], idempotencyKey: 'reconcile-1' }),
+    );
+    await svc.publishNow(created.post.id, 'owner');
+    const target = (await db.listTargetsByPost(created.post.id))[0];
+    await db.updateTarget(target.id, {
+      status: 'failed',
+      uncertainAt: new Date().toISOString(),
+      errorCode: 'UNCERTAIN',
+      errorMessage: 'confirm required',
+    });
+    const job = (await db.listJobsByPost(created.post.id))[0];
+    await db.moveJobToDLQ(job.id);
+
+    const reconciled = await svc.reconcileDelivery(created.post.id, 'owner', target.id, {
+      platformPostId: 'platform-123',
+      platformUrl: 'https://example.com/platform-123',
+    });
+    expect(reconciled.status).toBe('published');
+    expect(reconciled.platformPostId).toBe('platform-123');
+    expect(reconciled.uncertainAt).toBeNull();
+    expect((await db.getJob(job.id))?.status).toBe('completed');
+    expect((await db.getPost(created.post.id))?.status).toBe('published');
+    const deliveries = await svc.getDeliveries(created.post.id, 'owner');
+    expect(deliveries?.deliveries[0].state).toBe('published');
+  });
+
+  it('keeps legitimate PATCH updates working', async () => {
+    seed(db, [account('x')]);
+    const svc = new PostService(db, makeScheduler(db, new Map<Platform, any>([['x', new OkAdapter()]])));
+    const created = await svc.createPost(
+      await normalisePostPayload(db, 'owner', { text: 'Hello', platforms: ['x'], idempotencyKey: 'patch-valid-1' }),
+    );
+    const targets = await db.listTargetsByPost(created.post.id);
+    const updates = await normalisePostPatch({
+      db,
+      userId: 'owner',
+      post: created.post,
+      targets,
+      payload: {
+        body: 'Updated body',
+        mediaIds: ['media-1'],
+        platformOverrides: { x: { text: 'X copy', link: 'https://example.com/ok' } },
+      },
+    });
+    await svc.updatePost(created.post.id, updates);
+    const updated = await db.getPost(created.post.id);
+    expect(updated?.body).toBe('Updated body');
+    expect(updated?.mediaIds).toEqual(['media-1']);
+    expect(updated?.platformOverrides?.x?.text).toBe('X copy');
+    expect(updated?.platformOverrides?.x?.link).toBe('https://example.com/ok');
   });
 });

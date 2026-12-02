@@ -6,18 +6,55 @@
 - **Base:** `main` at `2758f7bd08dbf3fbcb36330e3212dab36c1304f8`
 - **Review date:** 2026-12-02
 - **Review type:** read-only pre-merge security and production-readiness review
-- **Remediation date:** 2026-12-02
-- **Remediation commit:** Phase 2 commit on the PR branch (see PR #1 latest commit)
+- **Phase 2 remediation date:** 2026-12-02
+- **Phase 3 remediation date:** 2026-12-02
+- **Remediation commit:** Phase 3 commit on the PR branch (see PR #1 latest commit)
 - **Original recommendation:** **NOT READY FOR MERGE**
 - **Updated recommendation:** **READY FOR RE-REVIEW**
 
-This review did not merge, deploy, apply migrations remotely, rotate keys, create real posts, or modify production resources or data. Phase 2 remediation changed code, tests, and documentation only; it did not merge or deploy.
+This review did not merge, deploy, apply migrations remotely, rotate keys, create real posts, or modify production resources or data. Phase 2 and Phase 3 remediation changed code, tests, and documentation only; it did not merge or deploy.
 
 ---
 
-## 0. Phase 2 remediation status
+## 0. Phase 2 remediation status (C-1–C-4, H-1, H-2, H-5)
 
-The four Critical findings (C-1 through C-4) and H-1, H-2, and H-5 have been remediated with code changes and regression tests. H-3, H-4, and H-6 remain outside this remediation scope. The platform adapter contracts are corrected but still **not live-verified** because no X, Meta, or Pinterest credentials or approvals were available.
+The four Critical findings (C-1 through C-4) and H-1, H-2, and H-5 have been remediated with code changes and regression tests. The platform adapter contracts are corrected but still **not live-verified** because no X, Meta, or Pinterest credentials or approvals were available.
+
+| Finding | Root cause | Remediation and code evidence | Regression evidence | Status |
+|---|---|---|---|---|
+| C-1 | ISO-8601 `locked_at` values were compared lexically with SQLite `datetime()` strings. | `backend/src/db.ts` now compares `julianday(locked_at)` against a JavaScript-generated ISO cutoff in both `listDueJobs()` and `lockJob()`, reclaiming expired, boundary, null, and malformed locks. The same claim predicate refuses cancelled posts. | `backend/tests/db-locks.test.ts` runs against real Node SQLite; covers active, expired, exactly-at-boundary, malformed, never-locked, concurrent claim, and cancellation-vs-claim. | **IMPLEMENTED AND TESTED** |
+| C-2 | X create-post used form encoding at `/2/tweets.json`; the official contract is JSON at `POST /2/tweets`. | `backend/src/adapters/x.ts` now uses the official `https://api.x.com/2/tweets` endpoint, `Content-Type: application/json`, a `{text, media:{media_ids}}` body, OAuth 1.0a signing without treating JSON body fields as form parameters, and an uncertain result when a 2xx lacks an ID. | `backend/tests/adapters/x.test.ts` asserts the official URL/content type/JSON body/signature and covers 400, 401, 429, and missing-ID responses. | **IMPLEMENTED BUT NOT PRODUCTION-VERIFIED** — no X credentials/live call. |
+| C-3 | Pinterest token exchange omitted Basic auth, account/pin responses were parsed as envelopes instead of flat v5 objects, and tokens were placed in query strings. | `backend/src/adapters/pinterest.ts` now uses HTTP Basic for code exchange/refresh, Bearer headers for account/boards/pins, flat `Account`/`Pin` parsing, official Pinterest pin URLs, non-empty media checks, and uncertain handling for a 2xx pin without an ID. | `backend/tests/adapters/pinterest.test.ts` asserts Basic/Bearer headers, flat schemas, refresh behavior, board listing, validation/rate limit, missing ID, and media requirements. | **IMPLEMENTED BUT NOT PRODUCTION-VERIFIED** — no Pinterest credentials/live call. |
+| C-4 | A success response followed by a D1 failure entered the generic failure path and could be retried. | `backend/src/services/scheduler.ts` persists the platform result first; any post-`publish()` unknown/5xx/persistence failure becomes `uncertain`, never an automatic retry. A durable `started` delivery attempt is written before the platform call; stale recovery finds it and marks the delivery uncertain. Later log/audit failures no longer downgrade a persisted success. | `backend/tests/scheduler.test.ts` injects a failure on the published-target write after a mocked platform success, asserts uncertainty/DLQ/no republish; covers 5xx uncertainty and interrupted-attempt recovery. | **IMPLEMENTED AND TESTED** |
+| H-1 | `createJobsForPost()` ignored terminal `dlq` jobs, so publish/schedule could return zero jobs. | `backend/src/services/scheduler.ts` supports explicit `recoverTerminal`, preserving the same job ID/idempotency key and refusing recovery when an open platform attempt exists. `publishNow()` and rescheduling use it. `GET /queue/dlq` exposes a safe, caller-scoped DLQ view; retry endpoints close open attempts first. `publishNow()` now marks the post failed and returns a blocked result when no delivery is runnable, instead of leaving it `publishing`. | `backend/tests/scheduler.test.ts` covers DLQ recovery identity/idempotency, repeated recovery without a new job, and refusal when an open attempt exists; `backend/tests/publishing.test.ts` covers the blocked/no-runnable path. | **IMPLEMENTED AND TESTED** |
+| H-2 | Cancellation could race a worker after its pre-lock check. | `backend/src/db.ts` adds `cancelPostIfUnclaimed()`, a single conditional update that refuses while a fresh processing claim exists; `lockJob()` refuses a cancelled post. The scheduler re-reads post/target after claiming. The API returns 409 `ACTIVE_DELIVERY` instead of racing. | `backend/tests/db-locks.test.ts` interleaves a fresh claim with cancellation and proves exactly one side wins; scheduler test covers a pre-cancelled post. | **IMPLEMENTED AND TESTED** |
+| H-5 | A Facebook photo 2xx without an ID returned `null` and fell through to a second feed post. | `backend/src/adapters/facebook.ts` treats missing photo/feed IDs as `UncertainPublishError`, never falls back after a photo request, and classifies network/unknown photo failures as uncertain while preserving definitive 4xx failures. | `backend/tests/adapters/facebook.test.ts` asserts no feed request after ambiguous photo/missing-ID responses, no fallback after 400, uncertain network failure, and feed missing-ID uncertainty. | **IMPLEMENTED AND TESTED** |
+
+---
+
+## 0b. Phase 3 remediation status (H-3, H-4, H-6)
+
+The three remaining High findings have now been remediated with code changes and regression tests.
+
+| Finding | Root cause | Remediation and code evidence | Regression evidence | Status |
+|---|---|---|---|---|
+| H-3 | `PATCH /posts/:id` accepted `mediaIds` and `platformOverrides` without validating ownership, platform limits, URL protocols, or the override schema. Unknown fields were silently accepted. | `backend/src/services/publishing.ts` adds `normalisePostPatch()` which reuses the create-time validation: strict field allowlist, `assertMediaOwned()` for every media ID, platform text/link limits, URL validation, Pinterest board requirement, and rejection of unknown override fields. `backend/src/api/v1/posts.ts` and `backend/src/api/v1/accounts.ts` now enforce the same schema on PATCH. `backend/src/services/queue.ts` re-validates media ownership before publishing. | `backend/tests/publishing.test.ts`: foreign media rejected, malformed mediaIds rejected, invalid URLs rejected, oversized text rejected, unknown fields rejected, unknown override fields rejected; legitimate updates work. `backend/tests/queue-media.test.ts`: queue processor refuses foreign media. | **IMPLEMENTED AND TESTED** |
+| H-4 | Raw upstream platform error bodies (including tokens, cookies, emails, account IDs) were written to `publish_logs`, `delivery_attempts`, and `audit_logs` without redaction. The API docs claimed sanitization that didn't exist. | `backend/src/security/redact.ts` provides `sanitizeErrorText()`, `sanitizeErrorCode()`, `sanitizeRawResponse()`, `sanitizeMetadata()` that bound lengths and redact Bearer tokens, Basic auth, cookies, OAuth parameters, client secrets, emails, and long digit runs. Applied at every write path in `backend/src/db.ts` (targets, jobs, logs, attempts, audit) and `backend/src/adapters/base.ts` (`failResult`, `okResult`). `backend/src/services/scheduler.ts` uses sanitized errors and no longer stores raw response bodies. | `backend/tests/redact.test.ts`: redacts credentials, cookies, query tokens, emails, nested metadata. `backend/tests/scheduler.test.ts`: full-platform error with multiple secret types is redacted in all persisted tables. | **IMPLEMENTED AND TESTED** |
+| H-6 | In-memory per-isolate rate limit keyed by raw bearer token before auth; rotating invalid tokens bypassed any limit; no cross-isolate sharing. | `backend/migrations/0003_rate_limits.sql` adds a `rate_limits` table with atomic UPSERT. `backend/src/services/rateLimit.ts` implements `consumeRateLimit()` (D1-backed with in-memory fail-safe), IP-first unauthenticated bucket, post-auth token-digest bucket (no raw token stored), tighter limits for sensitive routes (`/publish`, `/retry`, `/reconcile`, `/media`, `/integrations/*/connect|disconnect`, `/browser`). `backend/src/api/middleware.ts` rewired to apply IP limit before auth, then authenticated-key limit; `withPublicRateLimit()` for OAuth callbacks. | `backend/tests/rate-limit.test.ts`: concurrent atomic counter holds at limit; rotating invalid tokens hit IP bucket; tighter sensitive-key limit enforced; cross-isolate sharing via D1 works. | **IMPLEMENTED AND TESTED** |
+
+Regression totals after Phase 3: backend **17 files / 112 tests**, frontend **2 files / 11 tests**, browser bridge **6 tests**. Backend/frontend typecheck, lint, and production build pass.
+
+---
+
+## 1. Executive assessment
+
+The PR adds a coherent unified publishing layer: additive schema, per-target delivery state and attempt history, deterministic job keys, a media route, platform overrides, a dashboard, and an optional browser bridge that is restricted to session checks rather than browser publishing. The migration is additive and the repository remains clean.
+
+The original review blocked merge on three core-publishing defects: broken stale-lock recovery, non-conforming X/Pinterest contracts, and duplicate-publish risk after a post-success D1 failure. Phase 2 corrected those defects, added durable uncertain-state recovery, fixed terminal DLQ recovery and cancellation races, and removed the Facebook photo/feed duplicate path. Phase 3 remediated the remaining High findings: PATCH validation and media ownership, raw upstream error sanitization, and distributed rate limiting with bearer-token bypass. The tests now include real SQLite lock semantics, fault-injection cases, concurrent rate-limit contention, and full error-redaction coverage.
+
+Passing tests still do **not** establish production readiness. X, Meta, and Pinterest have not been live-verified; the browser bridge has not run on a Chromium host. No live OAuth, publishing, production migration, deployment, or dashboard authentication was performed. The D1 outage scenario after successful external publish remains a documented limitation: the delivery becomes `uncertain` and requires operator reconciliation; exactly-once publishing is not technically guaranteed.
+
+The updated recommendation is **READY FOR RE-REVIEW**, not ready for merge or deployment. A fresh review should inspect the remediation diff and decide whether to accept the remaining known limitations before any merge authorization.
 
 | Finding | Root cause | Remediation and code evidence | Regression evidence | Status |
 |---|---|---|---|---|
@@ -613,10 +650,10 @@ No credential values were read, printed, or changed during this review.
 - [x] Fix C-3: correct Pinterest OAuth (Basic auth), Bearer token usage, account response, pin response, and official-schema fixtures.
 - [x] Fix H-1: explicit publish/schedule now recover terminal DLQ jobs while preserving identity, or refuse when an open attempt exists.
 - [x] Fix H-2: cancellation and worker claiming are mutually exclusive; concurrency test added.
-- [ ] Fix H-3: validate all PATCH fields, including media ownership and platform override limits/URLs.
-- [ ] Sanitize persisted platform errors (H-4) or change the documentation and access controls accordingly.
+- [x] Fix H-3: validate all PATCH fields, including media ownership and platform override limits/URLs.
+- [x] Sanitize persisted platform errors (H-4) with bounded, redacted messages before D1 write; update API docs.
 - [x] Fix H-5: never fall through to a Facebook feed post after a photo request whose result is ambiguous.
-- [ ] Fix H-6: make the rate limit effective for unauthenticated requests and across Worker isolates.
+- [x] Fix H-6: make the rate limit effective for unauthenticated requests and across Worker isolates; IP-first bucket, token-digest bucket, D1-backed with atomic UPSERT, sensitive-route tiers.
 
 ### Required before production verification
 
@@ -632,7 +669,7 @@ No credential values were read, printed, or changed during this review.
 
 ### Re-review gate
 
-- [ ] Re-run backend, frontend, and bridge tests after fixes.
+- [x] Re-run backend, frontend, and bridge tests after fixes.
 - [ ] Re-run migration validation against a copy of production schema (not production data).
 - [ ] Review the resulting diff for any new security or idempotency regression.
 - [ ] Obtain explicit owner authorization for merge and, separately, deployment.
@@ -641,6 +678,6 @@ No credential values were read, printed, or changed during this review.
 
 ## 9. Merge and deployment position
 
-The Phase 2 remediation fixes all four Critical findings and H-1, H-2, and H-5 with code and regression tests. The branch is ready for a fresh review of the remediation diff. It is not authorized for merge or deployment here.
+The Phase 2 remediation (C-1–C-4, H-1, H-2, H-5) and Phase 3 remediation (H-3, H-4, H-6) fix all Critical and High findings with code and regression tests. The branch is ready for a fresh review of the remediation diff. It is not authorized for merge or deployment here.
 
-No merge, deployment, remote migration, key rotation, or real publishing was performed. H-3, H-4, and H-6 remain open; X/Pinterest/Meta live verification, D1/Queue failure injection, and browser-host validation remain outstanding. A merge decision requires explicit owner authorization, and deployment remains a separate authorization step after the remaining findings and live checks are resolved.
+No merge, deployment, remote migration, key rotation, or real publishing was performed. X/Pinterest/Meta live verification, D1/Queue failure injection, and browser-host validation remain outstanding. The D1 outage scenario after successful external publish is a documented limitation: the delivery becomes `uncertain` and requires operator reconciliation; exactly-once publishing is not technically guaranteed. A merge decision requires explicit owner authorization, and deployment remains a separate authorization step after the remaining live checks are resolved.

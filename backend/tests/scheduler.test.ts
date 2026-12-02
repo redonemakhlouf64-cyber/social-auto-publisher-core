@@ -399,6 +399,54 @@ describe('scheduler', () => {
     expect((await db.getTarget('target-post-1-x'))?.uncertainAt).toBeTruthy();
   });
 
+  it('redacts secrets and personal data from persisted platform errors', async () => {
+    const failing = new FakeAdapter();
+    failing.publish = async (input: any) => {
+      failing.publishCalls.push(input);
+      throw new AdapterError(
+        'x',
+        'API_ERROR',
+        'Platform API returned HTTP 400: Authorization: Bearer sk-live-secret access_token=oauth-secret Cookie: session=abc123 contact victim@example.com {"refresh_token":"refresh-secret"}',
+        400,
+        false,
+        { access_token: 'raw-secret', email: 'victim@example.com' },
+      );
+    };
+    adapters.set('x', failing);
+    sched = makeScheduler(db, adapters);
+    const fake = (db as any).db as FakeD1Database;
+    fake.seed('publish_jobs', []);
+    const ids = await sched.createJobsForPost('post-1');
+    const job = await db.getJob(ids[0]);
+    const enriched: DueJobWithContext = {
+      ...job!,
+      post: makePost(),
+      account: makeAccount('x'),
+      target: makeTarget('post-1', 'x'),
+    };
+
+    await sched.processJob(enriched, 'worker-1', []);
+
+    const target = await db.getTarget('target-post-1-x');
+    const logs = await db.queryAll<Record<string, unknown>>('SELECT * FROM publish_logs');
+    const attempts = await db.queryAll<Record<string, unknown>>('SELECT * FROM delivery_attempts');
+    const audits = await db.queryAll<Record<string, unknown>>('SELECT * FROM audit_logs');
+    const persisted = JSON.stringify({ target, logs, attempts, audits });
+
+    expect(target?.errorMessage).toContain('HTTP 400');
+    for (const secret of [
+      'sk-live-secret',
+      'oauth-secret',
+      'session=abc123',
+      'victim@example.com',
+      'refresh-secret',
+      'raw-secret',
+    ]) {
+      expect(persisted).not.toContain(secret);
+    }
+    expect(persisted).toContain('[REDACTED]');
+  });
+
   it('does not publish a job whose post was cancelled before the claim', async () => {
     const fake = (db as any).db as FakeD1Database;
     fake.seed('posts', [{ ...makePost(), status: 'cancelled' }]);

@@ -282,6 +282,73 @@ export class PostService {
     return { processed: jobIds.length, skipped: 0, jobIds };
   }
 
+  /**
+   * Operator-assisted reconciliation for a delivery whose platform call may
+   * have succeeded but whose ID was not persisted. The ID is supplied by the
+   * operator after checking the platform; it is never guessed or auto-retried.
+   */
+  async reconcileDelivery(
+    postId: string,
+    userId: string,
+    targetId: string,
+    input: { platformPostId: string; platformUrl?: string | null },
+  ): Promise<PostPlatformTarget> {
+    const post = await this.db.getPost(postId);
+    if (!post) throw new Error('Post not found');
+    if (post.userId !== userId) throw new Error('Not authorized');
+    const target = await this.db.getTarget(targetId);
+    if (!target || target.postId !== post.id) throw new Error('Delivery not found');
+    if (target.status === 'published' && target.platformPostId) return target;
+    if (target.status === 'publishing') throw new Error('A publish attempt is currently in progress');
+
+    const platformPostId = input.platformPostId.trim();
+    if (!platformPostId || platformPostId.length > 200) throw new Error('platformPostId is invalid');
+    let platformUrl: string | null = null;
+    if (input.platformUrl) {
+      const url = new URL(input.platformUrl);
+      if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error('platformUrl is invalid');
+      platformUrl = url.toString();
+    }
+
+    const job = await this.db.getJobByIdempotencyKey(`${post.id}:target:${target.id}`);
+    if (job) {
+      if (job.status === 'processing') throw new Error('A publish attempt is currently in progress');
+      await this.db.closeOpenDeliveryAttempts(
+        job.id,
+        'success',
+        null,
+        'Operator reconciled the platform post ID after an uncertain delivery.',
+      );
+      await this.db.completeJob(job.id);
+    }
+
+    await this.db.updateTarget(target.id, {
+      status: 'published',
+      platformPostId,
+      platformUrl,
+      publishedAt: new Date().toISOString(),
+      uncertainAt: null,
+      errorCode: null,
+      errorMessage: null,
+    });
+    await this.db.writeAuditLog({
+      userId,
+      action: 'publish.reconciled',
+      targetType: 'post_platform_target',
+      targetId: target.id,
+      metadata: { postId, platform: target.platform, platformPostId, operatorAsserted: true },
+    });
+
+    const targets = await this.db.listTargetsByPost(post.id);
+    const allPublished = targets.every((t) => t.status === 'published');
+    const anyFailed = targets.some((t) => t.status === 'failed');
+    await this.db.updatePost(post.id, {
+      status: allPublished ? 'published' : anyFailed ? 'failed' : post.status,
+      ...(allPublished ? { publishedAt: new Date().toISOString() } : {}),
+    });
+    return (await this.db.getTarget(target.id)) ?? target;
+  }
+
   async cancelPost(postId: string, userId: string): Promise<boolean> {
     const post = await this.db.getPost(postId);
     if (!post) throw new Error('Post not found');

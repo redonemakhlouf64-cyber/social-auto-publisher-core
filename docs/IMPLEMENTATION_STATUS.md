@@ -34,7 +34,8 @@ unchanged pending authorization.
 | Optional browser bridge | IMPLEMENTED BUT NOT PRODUCTION-VERIFIED | Node/Playwright service, HMAC auth, isolated profiles, tests; Chromium not run here |
 | Browser bridge dashboard | IMPLEMENTED | status, profiles, lifecycle, jobs; disabled state shown clearly |
 | D1 migration 0002 | IMPLEMENTED | Applied to a local SQLite copy of 0001 successfully; not applied remotely |
-| CI update | IMPLEMENTED AND TESTED | Phase 2 run `46896295225`: backend, frontend, browser-bridge all pass |
+| D1 migration 0003 (rate limits) | IMPLEMENTED | Applied to local SQLite; table + index created |
+| CI update | IMPLEMENTED AND TESTED | Phase 2 run `46896295225`: backend, frontend, browser-bridge all pass; Phase 3 run `46896652273`: all pass |
 | Deploy workflow secret sync | IMPLEMENTED | Optional bridge secrets added; deployment not run |
 | Production deployment | NOT RUN | Requires explicit authorization; no secrets added here |
 | Live OAuth account connection | BLOCKED BY EXTERNAL CREDENTIALS | No X/Meta/Pinterest developer credentials configured |
@@ -42,19 +43,25 @@ unchanged pending authorization.
 | AI generation | BLOCKED BY EXTERNAL CREDENTIALS | No OpenAI/Anthropic/Gemini key configured |
 | Meta/Pinterest app review | BLOCKED BY PLATFORM APPROVAL | External review process |
 | Browser publishing automation | NOT IMPLEMENTED (intentional) | Official APIs exist; private/undocumented endpoints are out of scope |
+| PATCH validation + media ownership (H-3) | IMPLEMENTED AND TESTED | Strict schema, field allowlist, media ownership, platform limits, unknown field rejection |
+| Error sanitization (H-4) | IMPLEMENTED AND TESTED | `sanitizeErrorText/Code/RawResponse/Metadata` at every D1 write path; redaction tests |
+| Distributed rate limiting (H-6) | IMPLEMENTED AND TESTED | D1 `rate_limits` table, IP-first bucket, token-digest bucket, sensitive-route tiers, atomic UPSERT, public callback limit |
+| Operator reconciliation | IMPLEMENTED AND TESTED | `POST /posts/:id/deliveries/:targetId/reconcile` for uncertain deliveries; no auto-retry |
 
 ## Verification performed
 
 ```text
-backend:  typecheck pass, lint pass, 95/95 tests pass (13 files)
+backend:  typecheck pass, lint pass, 112/112 tests pass (17 files)
 frontend: typecheck pass, lint pass, 11/11 tests pass, production build pass
 browser-bridge: 6/6 node:test tests pass
-migration 0001+0002: applied successfully to a local SQLite test database
+migration 0001+0002+0003: applied successfully to a local SQLite test database
 real SQLite lock tests: expired/boundary/malformed/null locks, concurrent claim, cancel-vs-claim pass
 failure injection: post-success D1 failure, interrupted attempt, DLQ recovery, 5xx uncertainty pass
+concurrency: rate-limit atomic counter holds at limit under concurrent load
+error redaction: secrets, tokens, cookies, emails, PII redacted from all persisted tables
 ```
 
-Remediation status: C-1, C-2, C-3, C-4, H-1, H-2, and H-5 have code evidence and passing regression tests. H-3, H-4, and H-6 remain open. Updated review recommendation: **READY FOR RE-REVIEW**, not merge/deploy authorization.
+Remediation status: C-1, C-2, C-3, C-4, H-1, H-2, H-3, H-4, H-5, and H-6 have code evidence and passing regression tests. Updated review recommendation: **READY FOR RE-REVIEW**, not merge/deploy authorization.
 
 Not performed:
 
@@ -86,18 +93,25 @@ Bridge process:
 
 ## Next steps (needs user action)
 
-1. Re-review the Phase 2 remediation diff and resolve or explicitly accept the
-   remaining H-3, H-4, and H-6 findings.
-2. Confirm CI remains green after any further review changes (Phase 2 run
-   `46896295225` passed for the remediation code commit).
+1. Re-review the Phase 2 and Phase 3 remediation diffs; all Critical and High findings are resolved.
+2. Confirm CI remains green after any further review changes (Phase 3 run
+   `46896652273` passed for the remediation code commit).
 3. Add OAuth app credentials and register callbacks:
    `https://<worker-host>/api/v1/auth/{x|facebook|pinterest}/callback`.
 4. Add an AI key if AI generation is required.
 5. Obtain explicit merge authorization. Do not merge from this remediation
    session.
 6. After separate deployment authorization, run the manual **Deploy to
-   Cloudflare** workflow to apply migration 0002 and sync secrets.
+   Cloudflare** workflow to apply migrations 0002 and 0003 and sync secrets.
 7. Connect accounts, select a Pinterest board, and run one controlled publish
    test only after explicit authorization.
 8. If browser session verification is genuinely required, deploy the separate
    bridge on a private host and enable it; never expose it publicly.
+
+## Known limitations (not remediated)
+
+- **D1 outage after successful external publish**: The delivery becomes `uncertain` and requires operator reconciliation via the new reconcile endpoint. Exactly-once publishing is not technically guaranteed.
+- **Live platform verification**: X, Meta, and Pinterest adapters are contract-correct per official documentation but have not been called against live APIs.
+- **Browser bridge**: No Chromium host available; the bridge tests run only the server-side verification logic.
+- **Multi-tenant isolation**: The codebase enforces `userId` scoping, but the deployment is single-owner; full tenant isolation has not been exercised.
+- **Production dashboard authentication**: Not verified against a real deployment with `SAP_API_KEY`.

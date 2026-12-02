@@ -14,6 +14,8 @@ import type {
   PlatformOverrides,
   SocialAccount,
   Media,
+  Post,
+  PostPlatformTarget,
 } from '../types';
 import { PLATFORMS } from '../types';
 import { ApiError } from '../api/middleware';
@@ -64,20 +66,47 @@ function parseMetadata(account: SocialAccount): Record<string, unknown> {
   }
 }
 
+function overrideString(platform: Platform, raw: Record<string, unknown>, key: string): string | undefined {
+  const value = raw[key];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') {
+    bad('INVALID_OVERRIDE', `platformOverrides.${platform}.${key} must be a string.`);
+  }
+  const trimmed = value.trim();
+  return trimmed || undefined;
+}
+
 function normaliseOverride(platform: Platform, raw: unknown): PlatformOverride {
   if (!isRecord(raw)) bad('INVALID_OVERRIDE', `platformOverrides.${platform} must be an object.`);
+  const allowed = new Set(['text', 'title', 'description', 'link', 'boardId', 'board_id']);
+  for (const key of Object.keys(raw)) {
+    if (!allowed.has(key)) {
+      bad('INVALID_OVERRIDE', `platformOverrides.${platform}.${key} is not a supported field.`);
+    }
+  }
   const out: PlatformOverride = {};
-  const text = asOptionalString(raw.text);
-  const title = asOptionalString(raw.title);
-  const description = asOptionalString(raw.description);
-  const link = asOptionalString(raw.link);
-  const boardId = asOptionalString(raw.boardId ?? raw.board_id);
+  const text = overrideString(platform, raw, 'text');
+  const title = overrideString(platform, raw, 'title');
+  const description = overrideString(platform, raw, 'description');
+  const link = overrideString(platform, raw, 'link');
+  const boardId = overrideString(platform, raw, 'boardId') ?? overrideString(platform, raw, 'board_id');
   if (text !== undefined) out.text = text;
   if (title !== undefined) out.title = title;
   if (description !== undefined) out.description = description;
   if (link !== undefined) out.link = validateUrl(link, `platformOverrides.${platform}.link`);
   if (boardId !== undefined) out.boardId = boardId;
   return out;
+}
+
+function normaliseOverrides(rawOverrides: unknown): PlatformOverrides {
+  if (rawOverrides === undefined || rawOverrides === null) return {};
+  if (!isRecord(rawOverrides)) bad('INVALID_OVERRIDE', 'platformOverrides must be an object.');
+  const platformOverrides: PlatformOverrides = {};
+  for (const [key, value] of Object.entries(rawOverrides)) {
+    if (!PLATFORMS.includes(key as Platform)) bad('INVALID_PLATFORM', `Unknown platform override: ${key}.`);
+    platformOverrides[key as Platform] = normaliseOverride(key as Platform, value);
+  }
+  return platformOverrides;
 }
 
 function normaliseMedia(payload: Record<string, unknown>): string[] {
@@ -113,7 +142,12 @@ function normaliseMedia(payload: Record<string, unknown>): string[] {
   return [...new Set(ids)];
 }
 
-async function assertMediaOwned(db: Database, userId: string, mediaIds: string[]): Promise<Media[]> {
+export function normaliseMediaIdList(raw: unknown): string[] {
+  if (raw === undefined) return [];
+  return normaliseMedia({ mediaIds: raw });
+}
+
+export async function assertMediaOwned(db: Database, userId: string, mediaIds: string[]): Promise<Media[]> {
   const out: Media[] = [];
   for (const id of mediaIds) {
     const media = await db.getMediaById(id);
@@ -187,6 +221,62 @@ function resolveTargets(
   return targets;
 }
 
+function validateResolvedContent(input: {
+  body: string;
+  media: Media[];
+  targets: Array<{ platform: Platform; accountId: string }>;
+  accounts: SocialAccount[];
+  platformOverrides: PlatformOverrides;
+}): void {
+  const { body, media, targets, accounts, platformOverrides } = input;
+  for (const target of targets) {
+    const override = platformOverrides[target.platform];
+    const effectiveText = override?.text ?? body;
+    const mediaForTarget = media;
+
+    if (target.platform === 'x') {
+      if ([...effectiveText].length > X_MAX_TEXT) {
+        bad('PLATFORM_VALIDATION', `X text must be ${X_MAX_TEXT} characters or fewer.`, { platform: 'x' });
+      }
+      if (mediaForTarget.length > 4) {
+        bad('PLATFORM_VALIDATION', 'X accepts at most 4 images per post.', { platform: 'x' });
+      }
+    }
+
+    if (target.platform === 'facebook') {
+      if ([...effectiveText].length > FACEBOOK_MAX_TEXT) {
+        bad('PLATFORM_VALIDATION', 'Facebook text is too long.', { platform: 'facebook' });
+      }
+    }
+
+    if (target.platform === 'pinterest') {
+      const account = accounts.find((a) => a.id === target.accountId);
+      const meta = account ? parseMetadata(account) : {};
+      const boardId = override?.boardId ?? asOptionalString(meta.selectedBoardId ?? meta.boardId ?? meta.board_id);
+      if (!boardId) {
+        bad('PLATFORM_VALIDATION', 'Select a Pinterest board (platformOverrides.pinterest.boardId) before publishing.', {
+          platform: 'pinterest',
+        });
+      }
+      if (mediaForTarget.length === 0) {
+        bad('PLATFORM_VALIDATION', 'Pinterest requires at least one uploaded image.', { platform: 'pinterest' });
+      }
+      const title = override?.title ?? '';
+      if ([...title].length > PINTEREST_MAX_TITLE) {
+        bad('PLATFORM_VALIDATION', `Pinterest title must be ${PINTEREST_MAX_TITLE} characters or fewer.`, {
+          platform: 'pinterest',
+        });
+      }
+      const description = override?.description ?? override?.text ?? body;
+      if ([...description].length > PINTEREST_MAX_DESCRIPTION) {
+        bad('PLATFORM_VALIDATION', `Pinterest description must be ${PINTEREST_MAX_DESCRIPTION} characters or fewer.`, {
+          platform: 'pinterest',
+        });
+      }
+    }
+  }
+}
+
 export type NormalisedPostInput = CreatePostInput;
 
 export async function normalisePostPayload(
@@ -205,14 +295,7 @@ export async function normalisePostPayload(
   const media = await assertMediaOwned(db, userId, mediaIds);
 
   const rawOverrides = payload.platformOverrides ?? payload.platform_overrides;
-  const platformOverrides: PlatformOverrides = {};
-  if (rawOverrides !== undefined) {
-    if (!isRecord(rawOverrides)) bad('INVALID_OVERRIDE', 'platformOverrides must be an object.');
-    for (const [key, value] of Object.entries(rawOverrides)) {
-      if (!PLATFORMS.includes(key as Platform)) bad('INVALID_PLATFORM', `Unknown platform override: ${key}.`);
-      platformOverrides[key as Platform] = normaliseOverride(key as Platform, value);
-    }
-  }
+  const platformOverrides = normaliseOverrides(rawOverrides);
 
   const targetScheduledAt = targets
     .map((t) => t.scheduledAt)
@@ -240,52 +323,7 @@ export async function normalisePostPayload(
   }
   const scheduledAt = status === 'scheduled' ? requestedScheduledAt! : null;
 
-  for (const target of targets) {
-    const override = platformOverrides[target.platform];
-    const effectiveText = override?.text ?? body;
-    const mediaForTarget = media;
-
-    if (target.platform === 'x') {
-      if ([...effectiveText].length > X_MAX_TEXT) {
-        bad('PLATFORM_VALIDATION', `X text must be ${X_MAX_TEXT} characters or fewer.`, { platform: 'x' });
-      }
-      if (mediaForTarget.length > 4) {
-        bad('PLATFORM_VALIDATION', 'X accepts at most 4 images per post.', { platform: 'x' });
-      }
-    }
-
-    if (target.platform === 'facebook') {
-      if ([...effectiveText].length > FACEBOOK_MAX_TEXT) {
-        bad('PLATFORM_VALIDATION', 'Facebook text is too long.', { platform: 'facebook' });
-      }
-    }
-
-    if (target.platform === 'pinterest') {
-      const account = accounts.find((a) => a.id === target.accountId);
-      const meta = parseMetadata(account as SocialAccount);
-      const boardId = override?.boardId ?? asOptionalString(meta.selectedBoardId ?? meta.boardId ?? meta.board_id);
-      if (!boardId) {
-        bad('PLATFORM_VALIDATION', 'Select a Pinterest board (platformOverrides.pinterest.boardId) before publishing.', {
-          platform: 'pinterest',
-        });
-      }
-      if (mediaForTarget.length === 0) {
-        bad('PLATFORM_VALIDATION', 'Pinterest requires at least one uploaded image.', { platform: 'pinterest' });
-      }
-      const title = override?.title ?? '';
-      if ([...title].length > PINTEREST_MAX_TITLE) {
-        bad('PLATFORM_VALIDATION', `Pinterest title must be ${PINTEREST_MAX_TITLE} characters or fewer.`, {
-          platform: 'pinterest',
-        });
-      }
-      const description = override?.description ?? override?.text ?? body;
-      if ([...description].length > PINTEREST_MAX_DESCRIPTION) {
-        bad('PLATFORM_VALIDATION', `Pinterest description must be ${PINTEREST_MAX_DESCRIPTION} characters or fewer.`, {
-          platform: 'pinterest',
-        });
-      }
-    }
-  }
+  validateResolvedContent({ body, media, targets, accounts, platformOverrides });
 
   const idempotencyKey = asOptionalString(payload.idempotencyKey) ?? crypto.randomUUID();
 
@@ -304,4 +342,160 @@ export async function normalisePostPayload(
     platformOverrides: Object.keys(platformOverrides).length ? platformOverrides : null,
     targets,
   };
+}
+
+export type PostPatch = Partial<
+  Pick<
+    Post,
+    | 'title'
+    | 'body'
+    | 'status'
+    | 'scheduledAt'
+    | 'language'
+    | 'brandVoice'
+    | 'mediaIds'
+    | 'aiPrompt'
+    | 'platformOverrides'
+  >
+>;
+
+const PATCH_FIELDS = new Set([
+  'title',
+  'body',
+  'status',
+  'scheduledAt',
+  'language',
+  'brandVoice',
+  'mediaIds',
+  'aiPrompt',
+  'platformOverrides',
+]);
+
+function patchNullableString(
+  payload: Record<string, unknown>,
+  key: string,
+  opts: { allowEmpty?: boolean } = {},
+): string | null | undefined {
+  if (payload[key] === undefined) return undefined;
+  if (payload[key] === null) return null;
+  if (typeof payload[key] !== 'string') bad('INVALID_FIELD', `${key} must be a string or null.`);
+  const trimmed = (payload[key] as string).trim();
+  if (!trimmed && !opts.allowEmpty) return null;
+  return trimmed || null;
+}
+
+/**
+ * Validate an update through the same rules as creation. Unknown fields,
+ * malformed overrides, platform-limit violations, and foreign media IDs are
+ * rejected before anything is written.
+ */
+export async function normalisePostPatch(input: {
+  db: Database;
+  userId: string;
+  post: Post;
+  targets: PostPlatformTarget[];
+  payload: unknown;
+}): Promise<PostPatch> {
+  const { db, userId, post, targets, payload } = input;
+  if (!isRecord(payload)) bad('INVALID_BODY', 'Request body must be a JSON object.');
+
+  for (const key of Object.keys(payload)) {
+    if (!PATCH_FIELDS.has(key)) bad('UNSUPPORTED_FIELD', `Field "${key}" is not supported by this endpoint.`);
+  }
+
+  const updates: PostPatch = {};
+  let changed = false;
+
+  if (payload.title !== undefined) {
+    updates.title = patchNullableString(payload, 'title');
+    changed = true;
+  }
+  if (payload.body !== undefined) {
+    const body = patchNullableString(payload, 'body');
+    if (!body) bad('MISSING_BODY', 'body cannot be empty.');
+    updates.body = body;
+    changed = true;
+  }
+  if (payload.language !== undefined) {
+    updates.language = patchNullableString(payload, 'language');
+    changed = true;
+  }
+  if (payload.brandVoice !== undefined) {
+    updates.brandVoice = patchNullableString(payload, 'brandVoice');
+    changed = true;
+  }
+  if (payload.aiPrompt !== undefined) {
+    updates.aiPrompt = patchNullableString(payload, 'aiPrompt');
+    changed = true;
+  }
+  if (payload.status !== undefined) {
+    if (payload.status !== 'scheduled') {
+      bad('INVALID_STATUS', 'Only status=scheduled is supported for updates. Create a new draft instead.');
+    }
+    updates.status = 'scheduled';
+    changed = true;
+  }
+
+  let effectiveScheduledAt = post.scheduledAt ?? null;
+  if (payload.scheduledAt !== undefined) {
+    const value = patchNullableString(payload, 'scheduledAt');
+    if (!value || Number.isNaN(Date.parse(value))) {
+      bad('INVALID_SCHEDULED_AT', 'scheduledAt must be an ISO-8601 timestamp.');
+    }
+    if (Date.parse(value) <= Date.now()) {
+      bad('INVALID_SCHEDULED_AT', 'scheduledAt must be in the future.');
+    }
+    updates.scheduledAt = value;
+    effectiveScheduledAt = value;
+    changed = true;
+  }
+
+  const effectiveStatus = updates.status ?? post.status;
+  if (effectiveStatus === 'scheduled') {
+    if (!effectiveScheduledAt || Number.isNaN(Date.parse(effectiveScheduledAt))) {
+      bad('MISSING_SCHEDULED_AT', 'scheduledAt must be an ISO-8601 timestamp when scheduling.');
+    }
+    if (Date.parse(effectiveScheduledAt) <= Date.now()) {
+      bad('INVALID_SCHEDULED_AT', 'scheduledAt must be in the future.');
+    }
+  }
+
+  let effectiveMediaIds = post.mediaIds ?? [];
+  if (payload.mediaIds !== undefined) {
+    effectiveMediaIds = normaliseMediaIdList(payload.mediaIds);
+    updates.mediaIds = effectiveMediaIds;
+    changed = true;
+  }
+  // Always verify the effective set, including media that was already attached.
+  const media = await assertMediaOwned(db, userId, effectiveMediaIds);
+
+  let effectiveOverrides: PlatformOverrides = {};
+  if (payload.platformOverrides !== undefined) {
+    if (payload.platformOverrides === null) {
+      updates.platformOverrides = null;
+      effectiveOverrides = {};
+    } else {
+      effectiveOverrides = normaliseOverrides(payload.platformOverrides);
+      updates.platformOverrides = Object.keys(effectiveOverrides).length ? effectiveOverrides : null;
+    }
+    changed = true;
+  } else {
+    effectiveOverrides = normaliseOverrides(post.platformOverrides ?? {});
+  }
+
+  if (!changed) bad('EMPTY_UPDATE', 'No supported fields were supplied.');
+
+  const accounts = (
+    await Promise.all(targets.map((target) => db.getAccount(target.accountId)))
+  ).filter((account): account is SocialAccount => Boolean(account));
+
+  validateResolvedContent({
+    body: updates.body ?? post.body,
+    media,
+    targets: targets.map((target) => ({ platform: target.platform, accountId: target.accountId })),
+    accounts,
+    platformOverrides: effectiveOverrides,
+  });
+
+  return updates;
 }

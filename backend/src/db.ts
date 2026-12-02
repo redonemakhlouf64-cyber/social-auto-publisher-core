@@ -6,6 +6,7 @@
  */
 
 import type { D1Database, D1Result, D1PreparedStatement } from '@cloudflare/workers-types';
+import { sanitizeErrorCode, sanitizeErrorText, sanitizeMetadata } from './security/redact';
 import type {
   SocialAccount,
   Post,
@@ -57,6 +58,11 @@ function mapRow<T>(row: RawRow): T {
       out.platformOverrides = {};
     }
   }
+  // Defense in depth for records written before the redaction fix: never return
+  // an unsanitized upstream error through any Database read path.
+  if (typeof out.errorMessage === 'string') out.errorMessage = sanitizeErrorText(out.errorMessage);
+  if (typeof out.lastError === 'string') out.lastError = sanitizeErrorText(out.lastError);
+  if (typeof out.errorCode === 'string') out.errorCode = sanitizeErrorCode(out.errorCode);
   return out as T;
 }
 
@@ -422,8 +428,8 @@ export class Database {
     add('status', updates.status);
     add('platform_post_id', updates.platformPostId);
     add('platform_url', updates.platformUrl);
-    add('error_code', updates.errorCode);
-    add('error_message', updates.errorMessage);
+    add('error_code', updates.errorCode === undefined || updates.errorCode === null ? updates.errorCode : sanitizeErrorCode(updates.errorCode));
+    add('error_message', updates.errorMessage === undefined || updates.errorMessage === null ? updates.errorMessage : sanitizeErrorText(updates.errorMessage));
     add('scheduled_at', updates.scheduledAt);
     add('published_at', updates.publishedAt);
     add('retry_count', updates.retryCount);
@@ -457,7 +463,7 @@ export class Database {
         job.nextRunAt,
         job.lockedBy ?? null,
         job.lockedAt ?? null,
-        job.lastError ?? null,
+        job.lastError === undefined || job.lastError === null ? job.lastError : sanitizeErrorText(job.lastError),
         job.idempotencyKey ?? null,
       ],
     );
@@ -586,7 +592,7 @@ export class Database {
       `UPDATE publish_jobs
        SET status = 'failed', last_error = ?1, next_run_at = ?2, updated_at = datetime('now')
        WHERE id = ?3`,
-      [error, nextRunAt, id],
+      [sanitizeErrorText(error), nextRunAt, id],
     );
   }
 
@@ -619,7 +625,7 @@ export class Database {
         log.action,
         log.targetType ?? null,
         log.targetId ?? null,
-        log.metadata ? JSON.stringify(log.metadata) : null,
+        log.metadata ? JSON.stringify(sanitizeMetadata(log.metadata)) : null,
         log.ip ?? null,
         log.userAgent ?? null,
       ],
@@ -660,8 +666,8 @@ export class Database {
         status,
         platformPostId ?? null,
         platformUrl ?? null,
-        errorCode ?? null,
-        errorMessage ?? null,
+        errorCode === undefined || errorCode === null ? errorCode : sanitizeErrorCode(errorCode),
+        errorMessage === undefined || errorMessage === null ? errorMessage : sanitizeErrorText(errorMessage),
         attempt,
       ],
     );
@@ -693,8 +699,8 @@ export class Database {
         input.platform,
         input.attempt,
         input.status,
-        input.errorCode ?? null,
-        input.errorMessage ?? null,
+        input.errorCode === undefined || input.errorCode === null ? input.errorCode : sanitizeErrorCode(input.errorCode),
+        input.errorMessage === undefined || input.errorMessage === null ? input.errorMessage : sanitizeErrorText(input.errorMessage),
         input.startedAt ?? new Date().toISOString(),
         input.finishedAt ?? null,
       ],
@@ -724,7 +730,13 @@ export class Database {
       `UPDATE delivery_attempts
        SET status = ?1, error_code = ?2, error_message = ?3, finished_at = ?4
        WHERE job_id = ?5 AND status = 'started'`,
-      [status, errorCode ?? null, errorMessage?.slice(0, 500) ?? null, new Date().toISOString(), jobId],
+      [
+        status,
+        errorCode === undefined || errorCode === null ? errorCode : sanitizeErrorCode(errorCode),
+        errorMessage === undefined || errorMessage === null ? errorMessage : sanitizeErrorText(errorMessage),
+        new Date().toISOString(),
+        jobId,
+      ],
     );
   }
 
@@ -774,7 +786,7 @@ export class Database {
     let i = 1;
     if (updates.status !== undefined) { sets.push(`status = ?${i++}`); params.push(updates.status); }
     if (updates.lastCheckedAt !== undefined) { sets.push(`last_checked_at = ?${i++}`); params.push(updates.lastCheckedAt); }
-    if (updates.lastError !== undefined) { sets.push(`last_error = ?${i++}`); params.push(updates.lastError); }
+    if (updates.lastError !== undefined) { sets.push(`last_error = ?${i++}`); params.push(updates.lastError === null ? null : sanitizeErrorText(updates.lastError)); }
     if (sets.length === 0) return;
     sets.push(`updated_at = datetime('now')`);
     params.push(id);
@@ -802,8 +814,8 @@ export class Database {
         job.status,
         job.bridgeJobId ?? null,
         job.resultUrl ?? null,
-        job.errorCode ?? null,
-        job.errorMessage ?? null,
+        job.errorCode === undefined || job.errorCode === null ? job.errorCode : sanitizeErrorCode(job.errorCode),
+        job.errorMessage === undefined || job.errorMessage === null ? job.errorMessage : sanitizeErrorText(job.errorMessage),
       ],
     );
     return id;
@@ -829,8 +841,8 @@ export class Database {
     let i = 1;
     if (updates.status !== undefined) { sets.push(`status = ?${i++}`); params.push(updates.status); }
     if (updates.resultUrl !== undefined) { sets.push(`result_url = ?${i++}`); params.push(updates.resultUrl); }
-    if (updates.errorCode !== undefined) { sets.push(`error_code = ?${i++}`); params.push(updates.errorCode); }
-    if (updates.errorMessage !== undefined) { sets.push(`error_message = ?${i++}`); params.push(updates.errorMessage); }
+    if (updates.errorCode !== undefined) { sets.push(`error_code = ?${i++}`); params.push(updates.errorCode === null ? null : sanitizeErrorCode(updates.errorCode)); }
+    if (updates.errorMessage !== undefined) { sets.push(`error_message = ?${i++}`); params.push(updates.errorMessage === null ? null : sanitizeErrorText(updates.errorMessage)); }
     if (sets.length === 0) return;
     sets.push(`updated_at = datetime('now')`);
     params.push(id);
