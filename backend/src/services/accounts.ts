@@ -18,13 +18,36 @@ export class AccountService {
   async connect(platform: Platform, state: string): Promise<{ authorizationUrl: string; state: string }> {
     const adapter = this.registry.get(platform);
     const { authorizationUrl } = await adapter.connect(state);
+    // Keep a one-time CSRF state server-side. Facebook/Pinterest echo it back;
+    // X OAuth 1.0a does not, so its callback is protected by the request token.
+    await this.db.setSetting(`oauth_state:${state}`, JSON.stringify({ platform, createdAt: Date.now() }));
     return { authorizationUrl, state };
+  }
+
+  private async verifyOAuthState(platform: Platform, callbackParams: Record<string, string>): Promise<void> {
+    if (platform === 'x') return;
+    const state = callbackParams.state;
+    if (!state) throw new Error('MISSING_OAUTH_STATE');
+    const raw = await this.db.getSetting(`oauth_state:${state}`);
+    if (!raw) throw new Error('INVALID_OAUTH_STATE');
+    await this.db.deleteSetting(`oauth_state:${state}`);
+    let stored: { platform?: string; createdAt?: number };
+    try {
+      stored = JSON.parse(raw) as { platform?: string; createdAt?: number };
+    } catch {
+      throw new Error('INVALID_OAUTH_STATE');
+    }
+    if (stored.platform !== platform) throw new Error('INVALID_OAUTH_STATE');
+    if (!stored.createdAt || Date.now() - stored.createdAt > 15 * 60 * 1000) {
+      throw new Error('EXPIRED_OAUTH_STATE');
+    }
   }
 
   async completeConnect(
     platform: Platform,
     callbackParams: Record<string, string>,
   ): Promise<SocialAccount> {
+    await this.verifyOAuthState(platform, callbackParams);
     const adapter = this.registry.get(platform);
     const tokens = await adapter.handleCallback(callbackParams);
 

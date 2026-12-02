@@ -178,22 +178,21 @@ Locales: English (default), Arabic (RTL), French, German.
 
 ## Deployment status
 
-- GitHub repository: ✅ `https://github.com/redonemakhlouf64-cyber/social-auto-publisher-core` (pushed, `main` branch)
-- Code committed & organized: ✅
-- Backend checks: ✅ typecheck, lint, 36/36 tests passing in CI
-- Frontend checks: ✅ typecheck, lint, 6/6 tests, production build passing in CI
-- Database migrations: ✅ applied to remote D1 (`0001_initial.sql`, 11 tables / 12 indexes, recorded in `d1_migrations`). The initial migration had a SQLite syntax bug (`DEFAULT datetime('now')`) that is now fixed.
-- Cloudflare resources: ✅ D1 `social-auto-publisher-core`, R2 `social-auto-publisher-core-media`, Queue `social-publish-queue` exist (verified read-only via API)
-- Cloudflare configuration: ✅ `wrangler.toml` (D1, R2, Queues, Cron, assets binding)
-- API documentation: ✅ (this README + inline OpenAPI-style docs)
-- Tests: ✅ written (vitest, mock adapters)
-- X adapter: ✅ implemented
-- Facebook Pages adapter: ✅ implemented
-- Pinterest adapter: ✅ implemented
-- AI integration: ✅ implemented
-- Scheduling: ✅ implemented
-- Security: ✅ implemented (encryption, OAuth state, auth, rate limiting, audit logs)
-- Deployment verified: ⏳ not yet — CI is green and both Cloudflare GitHub secrets are configured, but the API token is **read-only** (Worker upload returns `403`). No Worker or public URL exists. Follow [DEPLOYMENT.md](./DEPLOYMENT.md) to replace the token with one that has Workers/D1/R2/Queues **Edit** permissions.
+- Public URL: **https://social-auto-publisher-core.makhloufmohssine43.workers.dev**
+- GitHub repository: ✅ `https://github.com/redonemakhlouf64-cyber/social-auto-publisher-core` (`main`)
+- Deployment: ✅ manual **Deploy to Cloudflare** workflow is green (Worker, assets, D1 migrations, runtime secret sync, health check).
+- Backend checks: ✅ typecheck, lint, 63/63 tests passing in CI.
+- Frontend checks: ✅ typecheck, lint, tests, production build passing in CI.
+- Dashboard: ✅ HTML, JS and CSS load from the Worker with HTTP 200.
+- API: ✅ `/api/v1/health`, auth (401 without key, 200 with key), accounts, calendar, posts, queue, analytics, and AI provider status verified against production.
+- Database: ✅ remote D1 has all 11 tables and `0001_initial.sql` recorded in `d1_migrations`; multi-parameter D1 binding bug fixed and verified.
+- R2: ✅ write → read → delete probe succeeds against `social-auto-publisher-core-media`.
+- Queue: ✅ `social-publish-queue` has the Worker as both producer and consumer.
+- Cron: ✅ `*/5 * * * *` trigger installed and observed running with no errors.
+- Runtime secrets: ✅ `APP_URL`, `SAP_API_KEY`, `ENCRYPTION_KEY` present in the Worker.
+- Token handling: ✅ account tokens are encrypted at rest and decrypted at the adapter boundary; OAuth state is verified for Facebook/Pinterest; X OAuth 1.0a request tokens are persisted instead of kept in memory.
+- X / Facebook / Pinterest: adapters, scopes, token storage and publishing paths implemented and unit-tested. **No live account is connected** because no developer-app credentials are configured yet.
+- AI: ✅ provider abstraction and error handling implemented. **No provider key is configured**, so generation returns HTTP 503 `AI_PROVIDER_NOT_CONFIGURED` instead of faking output.
 
 ## Deployment
 
@@ -201,13 +200,17 @@ See [DEPLOYMENT.md](./DEPLOYMENT.md) for the complete runbook: Cloudflare API
 token, GitHub Secrets, Worker runtime secrets, OAuth callback URLs, remote D1
 migrations, and post-deploy verification.
 
-## Remaining blockers
+## Remaining user actions
 
-1. **Cloudflare API token is read-only (hard blocker):** `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` exist, but the token can only read. Worker upload/delete and the Worker secrets endpoint return `403 No access to the specified resource`. Replace the token with one that has **Workers Scripts: Edit**, **D1: Edit**, **Workers R2 Storage: Edit**, and **Queues: Edit** (see [DEPLOYMENT.md](./DEPLOYMENT.md)). No Worker or public URL exists until this is done.
-2. **wrangler on Android arm64:** `workerd` is not compiled for Android arm64, so `wrangler dev`/`deploy` cannot run locally. Deploy through GitHub Actions Linux runners.
-3. **OAuth credentials:** You must create your own X, Meta (Facebook Pages), and Pinterest developer apps and set `TWITTER_CONSUMER_KEY/SECRET`, `FACEBOOK_APP_ID/SECRET`, `PINTEREST_APP_ID/SECRET` as GitHub Secrets (the deploy workflow syncs them to the Worker), plus callback URLs.
-4. **AI provider key:** Set at least one of `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` as a GitHub Secret. Without one, `/api/v1/ai/*` returns a clear "no provider configured" error rather than faking generation.
-5. **Meta/Pinterest app review:** Some Facebook Pages and Pinterest permissions require app review before publishing to accounts other than your own. Adapters handle permission errors and expired tokens gracefully.
+1. **OAuth apps and credentials:** create X, Meta (Facebook Pages) and Pinterest developer apps, then add `TWITTER_CONSUMER_KEY/SECRET`, `FACEBOOK_APP_ID/SECRET`, `PINTEREST_APP_ID/SECRET` as GitHub Secrets. Register these exact callbacks:
+   - `https://social-auto-publisher-core.makhloufmohssine43.workers.dev/api/v1/auth/x/callback`
+   - `https://social-auto-publisher-core.makhloufmohssine43.workers.dev/api/v1/auth/facebook/callback`
+   - `https://social-auto-publisher-core.makhloufmohssine43.workers.dev/api/v1/auth/pinterest/callback`
+   Then run **Deploy to Cloudflare** to sync the new secrets and use **Social Accounts → Connect**.
+2. **AI provider key:** add one of `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY` as a GitHub Secret and redeploy. Until then `/api/v1/ai/*` returns a clear `AI_PROVIDER_NOT_CONFIGURED` error.
+3. **Meta/Pinterest app review:** some Pages/Pinterest permissions require review before publishing to accounts other than your own.
+4. **Media upload UI/API:** the R2 bucket and Worker media reads are verified, but the dashboard does not yet expose a media upload endpoint; posts can reference existing media records.
+5. **wrangler on Android arm64:** `workerd` is not compiled for Android arm64, so deploy through GitHub Actions Linux runners.
 
 ## Exact next steps for connecting social accounts
 

@@ -28,6 +28,7 @@ import {
   CredentialsError,
   okResult,
   platformFetch,
+  decryptStoredToken,
 } from './base';
 
 const API_BASE = 'https://api.pinterest.com/v5';
@@ -47,6 +48,7 @@ export class PinterestAdapter implements SocialAdapter {
       PINTEREST_APP_ID?: string;
       PINTEREST_APP_SECRET?: string;
       APP_URL?: string;
+      ENCRYPTION_KEY?: string;
     },
   ) {}
 
@@ -143,9 +145,54 @@ export class PinterestAdapter implements SocialAdapter {
     };
   }
 
+  async refreshToken(account: SocialAccount): Promise<AdapterTokenResult> {
+    this.requireCreds();
+    if (!account.refreshTokenEncrypted) {
+      throw new CredentialsError('pinterest', 'No refresh token stored. Reconnect the Pinterest account.');
+    }
+    const refreshToken = await decryptStoredToken('pinterest', this.env, account.refreshTokenEncrypted);
+    const res = await platformFetch('pinterest', `${API_BASE}/oauth/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: refreshToken,
+        client_id: this.env.PINTEREST_APP_ID!,
+        client_secret: this.env.PINTEREST_APP_SECRET!,
+      }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+      scope?: string;
+      error?: string;
+      error_description?: string;
+    };
+    if (data.error) {
+      throw new CredentialsError('pinterest', data.error_description ?? data.error, true);
+    }
+    if (!data.access_token) {
+      throw new CredentialsError('pinterest', 'Pinterest did not return a refreshed access token.', true);
+    }
+    let metadata: Record<string, unknown> | null = null;
+    if (account.metadata) {
+      try { metadata = JSON.parse(account.metadata) as Record<string, unknown>; } catch { metadata = null; }
+    }
+    return {
+      accessToken: data.access_token,
+      refreshToken: data.refresh_token ?? refreshToken,
+      expiresInSeconds: data.expires_in ?? null,
+      scope: data.scope ?? account.scope,
+      platformAccountId: account.platformAccountId,
+      platformAccountName: account.platformAccountName,
+      metadata,
+    };
+  }
+
   async publish(input: AdapterPublishInput): Promise<PublishResult> {
     this.requireCreds();
-    const accessToken = input.account.accessTokenEncrypted;
+    const accessToken = await decryptStoredToken('pinterest', this.env, input.account.accessTokenEncrypted);
     if (!accessToken) throw new CredentialsError('pinterest', 'No access token.');
 
     const boardId = this.resolveBoardId(input.account);
@@ -200,9 +247,10 @@ export class PinterestAdapter implements SocialAdapter {
 
   async validateCredentials(account: SocialAccount): Promise<{ valid: boolean; reason?: string }> {
     try {
+      const token = await decryptStoredToken('pinterest', this.env, account.accessTokenEncrypted);
       const res = await platformFetch(
         'pinterest',
-        `${API_BASE}/user_account?access_token=${encodeURIComponent(account.accessTokenEncrypted)}`,
+        `${API_BASE}/user_account?access_token=${encodeURIComponent(token)}`,
       );
       return { valid: res.ok, reason: res.ok ? undefined : `HTTP ${res.status}` };
     } catch (err) {

@@ -67,7 +67,7 @@ const handler = {
     // is reserved for optional manual HTTP-based cron invocation.
     const db = new Database(env.DB);
     const registry = new AdapterRegistry(env);
-    const scheduler = new Scheduler(db, registry);
+    const scheduler = new Scheduler(db, registry, env.ENCRYPTION_KEY);
 
     const dueJobs = await scheduler.listDueJobs(100);
     console.log(`Cron: ${dueJobs.length} due publishing jobs`);
@@ -95,7 +95,7 @@ const handler = {
     const workerId = `queue-${crypto.randomUUID()}`;
     const db = new Database(env.DB);
     const registry = new AdapterRegistry(env);
-    const scheduler = new Scheduler(db, registry);
+    const scheduler = new Scheduler(db, registry, env.ENCRYPTION_KEY);
     const processor = new QueueProcessor(
       env.PUBLISH_QUEUE,
       env.MEDIA,

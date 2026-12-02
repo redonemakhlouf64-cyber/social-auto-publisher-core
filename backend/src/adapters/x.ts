@@ -25,7 +25,10 @@ import {
   RateLimitError,
   okResult,
   platformFetch,
+  decryptStoredToken,
 } from './base';
+import { Database } from '../db';
+import { encrypt, decrypt } from '../crypto';
 
 const API_BASE = 'https://api.twitter.com';
 const UPLOAD_BASE = 'https://upload.twitter.com';
@@ -181,7 +184,15 @@ export class XAdapter implements SocialAdapter {
   // Needed by the callback step to complete the access-token exchange.
   private requestTokens = new Map<string, string>();
 
-  constructor(private readonly env: { TWITTER_CONSUMER_KEY?: string; TWITTER_CONSUMER_SECRET?: string; APP_URL?: string }) {}
+  constructor(
+    private readonly env: {
+      TWITTER_CONSUMER_KEY?: string;
+      TWITTER_CONSUMER_SECRET?: string;
+      APP_URL?: string;
+      ENCRYPTION_KEY?: string;
+      DB?: D1Database;
+    },
+  ) {}
 
   private requireCreds(): void {
     if (!this.env.TWITTER_CONSUMER_KEY || !this.env.TWITTER_CONSUMER_SECRET) {
@@ -203,10 +214,28 @@ export class XAdapter implements SocialAdapter {
     if (!parsed.oauth_token || !parsed.oauth_token_secret) {
       throw new CredentialsError('x', 'Failed to obtain request token from X.');
     }
-    this.requestTokens.set(parsed.oauth_token, parsed.oauth_token_secret);
+    // Persist the request-token secret: Worker isolates are not durable, so an
+    // in-memory map would lose it before the callback request arrives.
+    if (this.env.DB) {
+      const db = new Database(this.env.DB);
+      const encrypted = Boolean(this.env.ENCRYPTION_KEY);
+      await db.setSetting(this.requestKey(parsed.oauth_token), JSON.stringify({
+        secret: encrypted
+          ? await encrypt(this.env.ENCRYPTION_KEY!, parsed.oauth_token_secret)
+          : parsed.oauth_token_secret,
+        encrypted,
+        createdAt: Date.now(),
+      }));
+    } else {
+      this.requestTokens.set(parsed.oauth_token, parsed.oauth_token_secret);
+    }
     // Step 2: redirect the user to Twitter to authorize the request token.
     const authorizationUrl = `${API_BASE}/oauth/authenticate?oauth_token=${parsed.oauth_token}`;
     return { authorizationUrl, state };
+  }
+
+  private requestKey(oauthToken: string): string {
+    return `oauth1_request:${oauthToken}`;
   }
 
   async handleCallback(params: Record<string, string>): Promise<AdapterTokenResult> {
@@ -216,11 +245,29 @@ export class XAdapter implements SocialAdapter {
     if (!oauthToken || !oauthVerifier) {
       throw new CredentialsError('x', 'Missing oauth_token or oauth_verifier in callback.');
     }
-    const oauthTokenSecret = this.requestTokens.get(oauthToken);
+    let oauthTokenSecret = this.requestTokens.get(oauthToken);
+    if (oauthTokenSecret) {
+      this.requestTokens.delete(oauthToken);
+    } else if (this.env.DB) {
+      const db = new Database(this.env.DB);
+      const raw = await db.getSetting(this.requestKey(oauthToken));
+      if (raw) {
+        await db.deleteSetting(this.requestKey(oauthToken));
+        try {
+          const stored = JSON.parse(raw) as { secret: string; encrypted: boolean; createdAt: number };
+          if (Date.now() - stored.createdAt <= 15 * 60 * 1000) {
+            oauthTokenSecret = stored.encrypted && this.env.ENCRYPTION_KEY
+              ? await decrypt(this.env.ENCRYPTION_KEY, stored.secret)
+              : stored.secret;
+          }
+        } catch {
+          oauthTokenSecret = undefined;
+        }
+      }
+    }
     if (!oauthTokenSecret) {
       throw new CredentialsError('x', 'Unknown or expired request token. Reconnect the account.');
     }
-    this.requestTokens.delete(oauthToken);
     const client = oauth1Client(
       this.env.TWITTER_CONSUMER_KEY!,
       this.env.TWITTER_CONSUMER_SECRET!,
@@ -237,18 +284,23 @@ export class XAdapter implements SocialAdapter {
     }
     return {
       accessToken: parsed.oauth_token,
-      refreshToken: null, // X OAuth 1.0a tokens do not expire by default
+      // X OAuth 1.0a has no refresh token, but the per-token secret is a
+      // credential. Store it in the encrypted refresh-token column so it is
+      // never persisted in plaintext.
+      refreshToken: parsed.oauth_token_secret,
       platformAccountId: parsed.user_id ?? '',
       platformAccountName: parsed.screen_name ?? null,
-      metadata: { oauthTokenSecret: parsed.oauth_token_secret },
+      metadata: null,
     };
   }
 
   async publish(input: AdapterPublishInput): Promise<PublishResult> {
     this.requireCreds();
     const account = input.account;
-    const token = account.accessTokenEncrypted;
-    const tokenSecret = (account.metadata ? JSON.parse(account.metadata) as { oauthTokenSecret?: string } : {}).oauthTokenSecret;
+    const token = await decryptStoredToken('x', this.env, account.accessTokenEncrypted);
+    const tokenSecret = account.refreshTokenEncrypted
+      ? await decryptStoredToken('x', this.env, account.refreshTokenEncrypted)
+      : (account.metadata ? JSON.parse(account.metadata) as { oauthTokenSecret?: string } : {}).oauthTokenSecret;
     if (!token) throw new CredentialsError('x', 'No access token for this X account.');
 
     const client = oauth1Client(
@@ -290,13 +342,16 @@ export class XAdapter implements SocialAdapter {
   async validateCredentials(account: SocialAccount): Promise<{ valid: boolean; reason?: string }> {
     try {
       this.requireCreds();
-      const token = account.accessTokenEncrypted;
+      const token = await decryptStoredToken('x', this.env, account.accessTokenEncrypted);
       const meta = account.metadata ? JSON.parse(account.metadata) : {};
+      const tokenSecret = account.refreshTokenEncrypted
+        ? await decryptStoredToken('x', this.env, account.refreshTokenEncrypted)
+        : meta.oauthTokenSecret;
       const client = oauth1Client(
         this.env.TWITTER_CONSUMER_KEY!,
         this.env.TWITTER_CONSUMER_SECRET!,
         token,
-        meta.oauthTokenSecret,
+        tokenSecret,
       );
       const res = await client.get(`${API_BASE}/${API_VERSION}/users/me`);
       return { valid: res.ok, reason: res.ok ? undefined : `HTTP ${res.status}` };

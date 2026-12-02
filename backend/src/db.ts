@@ -129,6 +129,10 @@ export class Database {
     );
   }
 
+  async deleteSetting(key: string): Promise<void> {
+    await this.query('DELETE FROM settings WHERE key = ?1', [key]);
+  }
+
   /* ------------------------------------------------------------------ */
   /* Social accounts                                                    */
   /* ------------------------------------------------------------------ */

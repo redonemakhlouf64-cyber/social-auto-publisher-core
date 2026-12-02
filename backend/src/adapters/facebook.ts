@@ -30,6 +30,7 @@ import {
   RateLimitError,
   okResult,
   platformFetch,
+  decryptStoredToken,
 } from './base';
 
 const GRAPH_VERSION = 'v21.0';
@@ -47,6 +48,7 @@ export class FacebookAdapter implements SocialAdapter {
       FACEBOOK_APP_ID?: string;
       FACEBOOK_APP_SECRET?: string;
       APP_URL?: string;
+      ENCRYPTION_KEY?: string;
     },
   ) {}
 
@@ -116,7 +118,6 @@ export class FacebookAdapter implements SocialAdapter {
     }
 
     const userToken = tokenData.access_token;
-    const expiresIn = tokenData.expires_in ?? null;
 
     // Get the accounts (Pages) this user can manage.
     const accountsRes = await platformFetch(
@@ -149,23 +150,23 @@ export class FacebookAdapter implements SocialAdapter {
     const pageAccessToken = page.access_token || userToken;
 
     return {
+      // The Page token is the credential used for publishing. AccountService
+      // encrypts it; never persist tokens in metadata.
       accessToken: pageAccessToken,
       refreshToken: null, // Page tokens are long-lived; handled via re-auth
-      expiresInSeconds: expiresIn ?? null,
+      expiresInSeconds: null,
       scope: 'pages_show_list,pages_read_engagement,pages_manage_posts',
       platformAccountId: page.id,
       platformAccountName: page.name ?? null,
       metadata: {
-        userAccessToken: userToken,
         pages: pages.map((p) => ({ id: p.id, name: p.name, category: p.category })),
-        pageAccessToken,
       },
     };
   }
 
   async publish(input: AdapterPublishInput): Promise<PublishResult> {
     this.requireCreds();
-    const pageAccessToken = this.resolvePageAccessToken(input.account);
+    const pageAccessToken = await this.resolvePageAccessToken(input.account);
     const pageId = input.account.platformAccountId;
 
     const body: string = input.post.body;
@@ -217,7 +218,7 @@ export class FacebookAdapter implements SocialAdapter {
 
   async validateCredentials(account: SocialAccount): Promise<{ valid: boolean; reason?: string }> {
     try {
-      const token = this.resolvePageAccessToken(account);
+      const token = await this.resolvePageAccessToken(account);
       const res = await platformFetch(
         'facebook',
         `${GRAPH_BASE}/${account.platformAccountId}?fields=id,name&access_token=${encodeURIComponent(token)}`,
@@ -232,10 +233,8 @@ export class FacebookAdapter implements SocialAdapter {
   /* Internals                                                        */
   /* ------------------------------------------------------------------ */
 
-  private resolvePageAccessToken(account: SocialAccount): string {
-    const meta = account.metadata ? (JSON.parse(account.metadata) as Record<string, unknown>) : {};
-    const pageToken = meta.pageAccessToken as string | undefined;
-    return pageToken ?? account.accessTokenEncrypted;
+  private resolvePageAccessToken(account: SocialAccount): Promise<string> {
+    return decryptStoredToken('facebook', this.env, account.accessTokenEncrypted);
   }
 
   private extractLink(maybeLink?: string | null): string | null {

@@ -19,6 +19,7 @@ import type { Database } from '../db';
 import type { PublishJob, PostPlatformTarget, SocialAccount, Post, MediaForPublish } from '../types';
 import { AdapterRegistry } from '../adapters/registry';
 import { RateLimitError, AdapterError } from '../adapters/base';
+import { encrypt } from '../crypto';
 
 const BASE_DELAY_MS = 60_000; // 1 minute
 const MAX_ATTEMPTS = 5;
@@ -33,6 +34,7 @@ export class Scheduler {
   constructor(
     private readonly db: Database,
     private readonly registry: AdapterRegistry,
+    private readonly encryptionSecret?: string,
   ) {}
 
   /** Create publish jobs for all targets of a post. Skips already-published targets. */
@@ -109,6 +111,26 @@ export class Scheduler {
     try {
       const adapter = this.registry.get(job.platform);
 
+      // Refresh expiring tokens before publishing (currently Pinterest).
+      let account = job.account;
+      const expiresAt = account.accessTokenExpiresAt ? Date.parse(account.accessTokenExpiresAt) : NaN;
+      if (Number.isFinite(expiresAt) && expiresAt <= Date.now() + 5 * 60 * 1000 && adapter.refreshToken) {
+        if (!this.encryptionSecret) throw new Error('ENCRYPTION_KEY is required to refresh social tokens.');
+        const tokens = await adapter.refreshToken(account);
+        await this.db.updateAccountTokens(account.id, {
+          accessTokenEncrypted: await encrypt(this.encryptionSecret, tokens.accessToken),
+          accessTokenExpiresAt: tokens.expiresInSeconds
+            ? new Date(Date.now() + tokens.expiresInSeconds * 1000).toISOString()
+            : null,
+          refreshTokenEncrypted: tokens.refreshToken
+            ? await encrypt(this.encryptionSecret, tokens.refreshToken)
+            : undefined,
+          scope: tokens.scope ?? undefined,
+          metadata: tokens.metadata ? JSON.stringify(tokens.metadata) : undefined,
+        });
+        account = (await this.db.getAccount(account.id)) ?? account;
+      }
+
       await this.db.updateTarget(job.target.id, {
         status: 'publishing',
         lastAttemptAt: new Date().toISOString(),
@@ -116,7 +138,7 @@ export class Scheduler {
       await this.db.incrementJobAttempt(job.id, (job.attempt ?? 0) + 1);
 
       const result = await adapter.publish({
-        account: job.account,
+        account,
         post: job.post,
         target: job.target,
         media,

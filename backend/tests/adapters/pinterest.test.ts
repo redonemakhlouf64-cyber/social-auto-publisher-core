@@ -5,6 +5,9 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { PinterestAdapter } from '../../src/adapters/pinterest';
 import { NotConfiguredError } from '../../src/adapters/base';
+import { encrypt } from '../../src/crypto';
+
+const ENC_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
 const origFetch = globalThis.fetch;
 
@@ -79,5 +82,55 @@ describe('PinterestAdapter', () => {
     const result = await a.publish({ account, post, target, media });
     expect(result.status).toBe('success');
     expect(result.platformPostId).toBe('pin-999');
+  });
+
+  it('decrypts the stored access token before calling Pinterest', async () => {
+    const a = new PinterestAdapter({ ...envWithCreds(), ENCRYPTION_KEY: ENC_KEY });
+    const ciphertext = await encrypt(ENC_KEY, 'pin-plaintext-token');
+    let authHeader = '';
+    mockFetch(async (_url, init) => {
+      authHeader = String((init?.headers as Record<string, string>)?.Authorization ?? '');
+      return new Response(JSON.stringify({ data: { id: 'pin-1000' } }), { status: 200 });
+    });
+    const account: any = {
+      id: 'acc-1', platform: 'pinterest', platformAccountId: 'pin-user-1',
+      accessTokenEncrypted: ciphertext,
+      metadata: JSON.stringify({ selectedBoardId: 'board-1' }),
+    };
+    const post: any = { id: 'p1', body: 'Pin', title: 'Pin' };
+    const target: any = { id: 't1', postId: 'p1', accountId: 'acc-1', platform: 'pinterest' };
+    const media = [{ filename: 'pin.png', contentType: 'image/png', data: new Uint8Array([1]), r2Url: null }];
+    await a.publish({ account, post, target, media });
+    expect(authHeader).toBe('Bearer pin-plaintext-token');
+    expect(authHeader).not.toBe(`Bearer ${ciphertext}`);
+  });
+
+  it('refreshes an expiring Pinterest token', async () => {
+    const a = new PinterestAdapter({ ...envWithCreds(), ENCRYPTION_KEY: ENC_KEY });
+    const ciphertext = await encrypt(ENC_KEY, 'pin-refresh-token');
+    let sentBody = '';
+    mockFetch(async (url, init) => {
+      if (url.includes('/oauth/token')) {
+        sentBody = String(init?.body);
+        return new Response(JSON.stringify({
+          access_token: 'pin-new-access',
+          refresh_token: 'pin-new-refresh',
+          expires_in: 86400,
+          scope: 'boards:read,boards:write',
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+    const account: any = {
+      id: 'acc-1', platform: 'pinterest', platformAccountId: 'pin-user-1',
+      accessTokenEncrypted: await encrypt(ENC_KEY, 'pin-old-access'),
+      refreshTokenEncrypted: ciphertext,
+      scope: 'boards:read',
+    };
+    const result = await a.refreshToken(account);
+    expect(result.accessToken).toBe('pin-new-access');
+    expect(result.refreshToken).toBe('pin-new-refresh');
+    expect(sentBody).toContain('grant_type=refresh_token');
+    expect(sentBody).toContain('refresh_token=pin-refresh-token');
   });
 });

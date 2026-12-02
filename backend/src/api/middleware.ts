@@ -125,6 +125,12 @@ function validationMessage(message: string): string | null {
       return 'article is required.';
     case 'UNKNOWN_GENERATE_TYPE':
       return 'Unknown generate type.';
+    case 'MISSING_OAUTH_STATE':
+      return 'OAuth state is missing. Start the connection again from the dashboard.';
+    case 'INVALID_OAUTH_STATE':
+      return 'OAuth state is invalid. Start the connection again from the dashboard.';
+    case 'EXPIRED_OAUTH_STATE':
+      return 'OAuth state expired. Start the connection again from the dashboard.';
     default:
       return null;
   }

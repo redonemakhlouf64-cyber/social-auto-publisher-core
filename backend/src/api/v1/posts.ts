@@ -17,6 +17,7 @@ export function postsRoutes(env: Env) {
   const makeScheduler = (db: Database) => new Scheduler(
     db,
     new AdapterRegistry(env),
+    env.ENCRYPTION_KEY,
   );
 
   r.get('/', async (_req, _ctx) => {
@@ -106,7 +107,7 @@ export function postsRoutes(env: Env) {
         return json({ error: { code: 'NOT_FOUND', message: 'Post not found.' } }, 404);
       }
       await svc.updatePost(ctx.params.id, { status: 'scheduled', scheduledAt: body.scheduledAt });
-      const scheduler = new Scheduler(c.db, new AdapterRegistry(env));
+      const scheduler = new Scheduler(c.db, new AdapterRegistry(env), env.ENCRYPTION_KEY);
       const jobIds = await scheduler.createJobsForPost(ctx.params.id);
       return json({ ok: true, jobIds });
     });

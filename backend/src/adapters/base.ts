@@ -4,6 +4,7 @@
  */
 
 import type { PublishResult, Platform } from '../types';
+import { decrypt } from '../crypto';
 
 export class AdapterError extends Error {
   constructor(
@@ -40,6 +41,25 @@ export class RateLimitError extends AdapterError {
     this.retryAfterSeconds = retryAfterSeconds;
   }
   declare retryAfterSeconds?: number;
+}
+
+/**
+ * Decrypt a token stored in social_accounts. In tests (and any deployment
+ * without ENCRYPTION_KEY) the value is already plaintext, so return it as-is.
+ * Production always has ENCRYPTION_KEY because account tokens are encrypted
+ * before storage.
+ */
+export async function decryptStoredToken(
+  platform: Platform,
+  env: { ENCRYPTION_KEY?: string },
+  value: string,
+): Promise<string> {
+  if (!env.ENCRYPTION_KEY) return value;
+  try {
+    return await decrypt(env.ENCRYPTION_KEY, value);
+  } catch {
+    throw new CredentialsError(platform, 'Stored credentials could not be decrypted. Reconnect the account.');
+  }
 }
 
 /** Result-normalising helper so adapters return a consistent shape. */

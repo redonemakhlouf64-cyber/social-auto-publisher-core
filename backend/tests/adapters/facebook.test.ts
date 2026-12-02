@@ -5,6 +5,9 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { FacebookAdapter } from '../../src/adapters/facebook';
 import { NotConfiguredError } from '../../src/adapters/base';
+import { encrypt } from '../../src/crypto';
+
+const ENC_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
 const origFetch = globalThis.fetch;
 
@@ -77,5 +80,24 @@ describe('FacebookAdapter', () => {
     const result = await a.publish({ account, post, target, media: [] });
     expect(result.status).toBe('success');
     expect(result.platformPostId).toBe('post-777');
+  });
+
+  it('decrypts the stored page token before publishing', async () => {
+    const a = new FacebookAdapter({ ...envWithCreds(), ENCRYPTION_KEY: ENC_KEY });
+    const ciphertext = await encrypt(ENC_KEY, 'page-plaintext-token');
+    let sentBody = '';
+    mockFetch(async (_url, init) => {
+      sentBody = String(init?.body);
+      return new Response(JSON.stringify({ id: 'post-888' }), { status: 200 });
+    });
+    const account: any = {
+      id: 'acc-1', platform: 'facebook', platformAccountId: 'page-1',
+      accessTokenEncrypted: ciphertext, metadata: null,
+    };
+    const post: any = { id: 'p1', body: 'Hello Facebook', title: null };
+    const target: any = { id: 't1', postId: 'p1', accountId: 'acc-1', platform: 'facebook' };
+    await a.publish({ account, post, target, media: [] });
+    expect(sentBody).toContain('access_token=page-plaintext-token');
+    expect(sentBody).not.toContain(ciphertext);
   });
 });

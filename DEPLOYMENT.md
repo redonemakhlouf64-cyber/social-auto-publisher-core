@@ -3,29 +3,33 @@
 This document covers everything needed to take `social-auto-publisher-core`
 from the verified CI state to a live Cloudflare deployment.
 
-> **Current state:**
-> - CI is green.
-> - `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` **are configured** as
->   GitHub Actions secrets.
-> - The API token is **read-only**. Worker upload/delete, Worker secrets, D1,
->   R2, and Queues writes all return `403`. **This is the only hard blocker.**
-> - The remote D1 migration was applied out-of-band: 11 tables, 12 indexes,
->   owner seed, recorded in `d1_migrations`.
-> - R2 bucket `social-auto-publisher-core-media` and queue
->   `social-publish-queue` exist and are empty.
-> - No Worker has been deployed, so there is **no public URL** and no cron
->   trigger yet.
-> - `SAP_API_KEY` and `ENCRYPTION_KEY` GitHub Secrets are generated and set.
+> **Current state (deployed):**
+> - **Live URL:** https://social-auto-publisher-core.makhloufmohssine43.workers.dev
+> - CI is green; 63 backend tests pass.
+> - `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are configured and have
+>   the write permissions needed for Workers, D1, R2 and Queues. The
+>   diagnostics workflow passed Worker upload/delete and R2 object probes.
+> - Remote D1 has 11 tables, 12 indexes, the owner seed, and
+>   `0001_initial.sql` recorded in `d1_migrations`.
+> - R2 bucket `social-auto-publisher-core-media` exists and passed a
+>   write/read/delete probe.
+> - Queue `social-publish-queue` has the Worker as producer and consumer.
+> - The Worker, dashboard assets, runtime secrets and cron trigger
+>   (`*/5 * * * *`) are deployed; the health check is green.
+> - `SAP_API_KEY` and `ENCRYPTION_KEY` GitHub Secrets are set, and
+>   `APP_URL` is set to the live URL.
+> - Remaining work is third-party configuration: OAuth apps, an AI provider
+>   key, and account authorization. No social account is connected yet.
 
 Never paste credentials into chat or commit them. Use GitHub Secrets for CI and
 Cloudflare secret management for Worker runtime secrets.
 
 ---
 
-## 1. Replace the Cloudflare API token (required)
+## 1. Cloudflare API token (verify, or rotate if needed)
 
-The current token can read Workers but cannot write. Replace it with a token
-that has these **account** permissions:
+The current token has the write permissions below and the diagnostics workflow
+passes. If you rotate it, create a token with these **account** permissions:
 
 | Permission | Level | Why |
 |---|---|---|
@@ -44,8 +48,7 @@ Steps:
 5. GitHub → **Settings** → **Secrets and variables** → **Actions** → update
    `CLOUDFLARE_API_TOKEN`.
 
-> Do not use the **Read all resources** template. It is what produced the
-> current read-only token.
+> Do not use the **Read all resources** template; it cannot deploy.
 
 ## 2. Confirm the Account ID
 
@@ -167,7 +170,7 @@ Replace `BASE` with the URL from the workflow summary. Use the local copy of
 `SAP_API_KEY` (never commit it):
 
 ```bash
-export BASE="https://social-auto-publisher-core.<subdomain>.workers.dev"
+export BASE="https://social-auto-publisher-core.makhloufmohssine43.workers.dev"
 export SAP_API_KEY="$(cat "$HOME/.config/social-auto-publisher/SAP_API_KEY")"
 
 curl -fsS "$BASE/api/v1/health"
@@ -206,12 +209,19 @@ The `Cloudflare Diagnostics` workflow (`.github/workflows/cloudflare-diagnostics
 prints only non-secret metadata. Set `probe_worker=true` to test temporary
 Worker upload/delete permission; the probe Worker is deleted in the same run.
 
-## 9. Outstanding items
+## 9. Outstanding user configuration
 
-- [ ] **Replace `CLOUDFLARE_API_TOKEN` with an Edit-scoped token** (hard blocker).
-- [ ] Run **Deploy to Cloudflare** and record the `workers.dev` URL.
-- [ ] Confirm the health check and authenticated endpoints from step 7.
-- [ ] Add OAuth credentials for the platforms you will use and register callbacks.
+- [x] Deploy the Worker and dashboard; health check and authenticated endpoints pass.
+- [x] Apply D1 migrations; verify R2, queue producer/consumer and cron.
+- [ ] Add OAuth credentials for the platforms you will use and register the callbacks listed below.
 - [ ] Add at least one AI provider key.
-- [ ] Connect accounts and run a controlled publish test.
+- [ ] Connect accounts and run a controlled publish test (only after OAuth credentials are configured).
 - [ ] Meta/Pinterest app review if publishing to accounts you do not own.
+
+Exact callbacks:
+
+```
+https://social-auto-publisher-core.makhloufmohssine43.workers.dev/api/v1/auth/x/callback
+https://social-auto-publisher-core.makhloufmohssine43.workers.dev/api/v1/auth/facebook/callback
+https://social-auto-publisher-core.makhloufmohssine43.workers.dev/api/v1/auth/pinterest/callback
+```
