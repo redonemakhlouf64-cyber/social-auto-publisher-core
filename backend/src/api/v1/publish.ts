@@ -28,6 +28,13 @@ export function publishRoutes(env: Env) {
         if (!post || post.userId !== c.userId) throw new ApiError(404, 'NOT_FOUND', 'Post not found.');
         if (post.status === 'cancelled') throw new ApiError(409, 'POST_CANCELLED', 'Cancelled posts cannot be published.');
         const result = await svc.publishNow(payload.postId, c.userId);
+        if (result.blocked) {
+          throw new ApiError(
+            409,
+            'NO_RUNNABLE_DELIVERIES',
+            'No delivery can run automatically. Resolve uncertain deliveries explicitly with confirmUncertain=true.',
+          );
+        }
         return json({ ok: true, postId: payload.postId, ...result });
       }
 
@@ -42,6 +49,13 @@ export function publishRoutes(env: Env) {
         );
       }
       const published = await svc.publishNow(created.post.id, c.userId);
+      if (published.blocked) {
+        throw new ApiError(
+          409,
+          'NO_RUNNABLE_DELIVERIES',
+          'No delivery can run automatically. Resolve uncertain deliveries explicitly with confirmUncertain=true.',
+        );
+      }
       return json(
         {
           ok: true,

@@ -107,6 +107,13 @@ export function postsRoutes(env: Env) {
       if (!post || post.userId !== c.userId) throw new ApiError(404, 'NOT_FOUND', 'Post not found.');
       if (post.status === 'cancelled') throw new ApiError(409, 'POST_CANCELLED', 'Cancelled posts cannot be published.');
       const result = await svc.publishNow(ctx.params.id, c.userId);
+      if (result.blocked) {
+        throw new ApiError(
+          409,
+          'NO_RUNNABLE_DELIVERIES',
+          'No delivery can run automatically. Resolve uncertain deliveries explicitly with confirmUncertain=true.',
+        );
+      }
       return json({ ok: true, ...result });
     });
   });
@@ -138,7 +145,14 @@ export function postsRoutes(env: Env) {
       const post = await svc.getPost(ctx.params.id);
       if (!post || post.userId !== c.userId) throw new ApiError(404, 'NOT_FOUND', 'Post not found.');
       if (post.status === 'published') throw new ApiError(409, 'POST_PUBLISHED', 'Published posts cannot be cancelled.');
-      await svc.cancelPost(ctx.params.id, c.userId);
+      const cancelled = await svc.cancelPost(ctx.params.id, c.userId);
+      if (!cancelled) {
+        throw new ApiError(
+          409,
+          'ACTIVE_DELIVERY',
+          'A publish attempt is currently in progress. Wait for it to finish before cancelling.',
+        );
+      }
       return json({ ok: true });
     });
   });
@@ -169,6 +183,7 @@ export function postsRoutes(env: Env) {
           'The platform may already have accepted this post. Retrying can create a duplicate. Send confirmUncertain=true to retry explicitly.',
         );
       }
+      const wasUncertain = Boolean(target.uncertainAt);
       await c.db.updateTarget(target.id, {
         status: 'scheduled',
         uncertainAt: null,
@@ -181,6 +196,12 @@ export function postsRoutes(env: Env) {
       const existing = await c.db.getJobByIdempotencyKey(key);
       let jobId: string;
       if (existing) {
+        await c.db.closeOpenDeliveryAttempts(
+          existing.id,
+          wasUncertain ? 'uncertain' : 'failed',
+          wasUncertain ? 'UNCERTAIN' : 'RETRY',
+          wasUncertain ? 'Operator confirmed a retry of an uncertain delivery.' : 'Delivery retry requested.',
+        );
         await c.db.resetJobForRetry(existing.id, new Date().toISOString());
         jobId = existing.id;
       } else {

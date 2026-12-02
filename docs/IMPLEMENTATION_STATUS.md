@@ -18,8 +18,13 @@ unchanged pending authorization.
 | Partial success reporting | IMPLEMENTED AND TESTED | `partial` computed from per-target states |
 | Idempotent post creation | IMPLEMENTED AND TESTED | Unique idempotency key + replay test |
 | Idempotent job creation | IMPLEMENTED AND TESTED | Deterministic per-target job keys |
-| Retry/backoff/DLQ | IMPLEMENTED AND TESTED | Existing scheduler retained, attempt history added |
-| Uncertain timeout handling | IMPLEMENTED AND TESTED | `uncertain` target state, DLQ, no auto-retry, explicit confirmation |
+| Retry/backoff/DLQ | IMPLEMENTED AND TESTED | Terminal DLQ recovery preserves job identity; `GET /queue/dlq` inspection; H-1 tests |
+| Uncertain timeout handling | IMPLEMENTED AND TESTED | `uncertain` target state, DLQ, no auto-retry, explicit confirmation; C-4 failure injection |
+| Stale-lock recovery | IMPLEMENTED AND TESTED | Real SQLite tests for expired/boundary/malformed locks and concurrent claims (C-1) |
+| Cancellation/claim race safety | IMPLEMENTED AND TESTED | Atomic cancel-vs-claim update, post-claim re-read, 409 on active delivery (H-2) |
+| X official create-post contract | IMPLEMENTED BUT NOT PRODUCTION-VERIFIED | JSON `POST /2/tweets`, OAuth signing, mock tests; no live X credentials (C-2) |
+| Pinterest API v5 contract | IMPLEMENTED BUT NOT PRODUCTION-VERIFIED | Basic token auth, Bearer API calls, flat v5 schemas, mock tests; no live Pinterest credentials (C-3) |
+| Facebook photo/feed fallback | IMPLEMENTED AND TESTED | Ambiguous photo response is uncertain; no feed fallback; no live Meta credentials (H-5) |
 | Media upload (R2) | IMPLEMENTED BUT NOT PRODUCTION-VERIFIED | multipart endpoint, private R2 write, unguessable read route; remote deploy not run |
 | Integrations status API | IMPLEMENTED AND TESTED | `/api/v1/integrations`; configuration/account status |
 | Pinterest board selection | IMPLEMENTED | boards endpoint + `PATCH /accounts/:id` + composer board picker; no live OAuth test |
@@ -41,11 +46,15 @@ unchanged pending authorization.
 ## Verification performed
 
 ```text
-backend:  typecheck pass, lint pass, 71/71 tests pass
+backend:  typecheck pass, lint pass, 95/95 tests pass (13 files)
 frontend: typecheck pass, lint pass, 11/11 tests pass, production build pass
 browser-bridge: 6/6 node:test tests pass
 migration 0001+0002: applied successfully to a local SQLite test database
+real SQLite lock tests: expired/boundary/malformed/null locks, concurrent claim, cancel-vs-claim pass
+failure injection: post-success D1 failure, interrupted attempt, DLQ recovery, 5xx uncertainty pass
 ```
+
+Remediation status: C-1, C-2, C-3, C-4, H-1, H-2, and H-5 have code evidence and passing regression tests. H-3, H-4, and H-6 remain open. Updated review recommendation: **READY FOR RE-REVIEW**, not merge/deploy authorization.
 
 Not performed:
 
@@ -77,13 +86,17 @@ Bridge process:
 
 ## Next steps (needs user action)
 
-1. Review and merge the PR after CI passes.
-2. Add OAuth app credentials and register callbacks:
+1. Re-review the Phase 2 remediation diff and resolve or explicitly accept the
+   remaining H-3, H-4, and H-6 findings.
+2. Re-run CI for the remediation commit.
+3. Add OAuth app credentials and register callbacks:
    `https://<worker-host>/api/v1/auth/{x|facebook|pinterest}/callback`.
-3. Add an AI key if AI generation is required.
-4. Run the manual **Deploy to Cloudflare** workflow to apply migration 0002 and
-   sync secrets.
-5. Connect accounts, select a Pinterest board, and run one controlled publish
+4. Add an AI key if AI generation is required.
+5. Obtain explicit merge authorization. Do not merge from this remediation
+   session.
+6. After separate deployment authorization, run the manual **Deploy to
+   Cloudflare** workflow to apply migration 0002 and sync secrets.
+7. Connect accounts, select a Pinterest board, and run one controlled publish
    test only after explicit authorization.
-6. If browser session verification is genuinely required, deploy the separate
+8. If browser session verification is genuinely required, deploy the separate
    bridge on a private host and enable it; never expose it publicly.

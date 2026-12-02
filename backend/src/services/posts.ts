@@ -210,7 +210,7 @@ export class PostService {
         if (target.platformPostId || target.uncertainAt || target.status === 'cancelled' || target.status === 'published') continue;
         await this.db.updateTarget(target.id, { status: 'scheduled', scheduledAt });
       }
-      await this.scheduler.createJobsForPost(id);
+      await this.scheduler.createJobsForPost(id, { recoverTerminal: true });
     }
   }
 
@@ -218,7 +218,12 @@ export class PostService {
     await this.db.deletePost(id);
   }
 
-  async publishNow(postId: string, userId: string): Promise<{ processed: number; skipped: number; jobIds: string[] }> {
+  async publishNow(postId: string, userId: string): Promise<{
+    processed: number;
+    skipped: number;
+    jobIds: string[];
+    blocked?: boolean;
+  }> {
     const post = await this.db.getPost(postId);
     if (!post) throw new Error('Post not found');
     if (post.userId !== userId) throw new Error('Not authorized');
@@ -233,7 +238,9 @@ export class PostService {
 
     const send = async (ids: string[]) => {
       if (!this.queue) return;
-      for (const jobId of ids) {
+      // A job can appear only once per deterministic target key, but dedupe the
+      // send list as a final guard against duplicate queue messages.
+      for (const jobId of [...new Set(ids)]) {
         try {
           await this.queue.send({ jobId, postId });
         } catch {
@@ -243,9 +250,14 @@ export class PostService {
     };
 
     // A previous "publish" may have crashed after changing the post status but
-    // before creating every job. Re-running publish repairs that state.
+    // before creating every job. Re-running publish repairs that state and can
+    // explicitly recover terminal DLQ jobs.
     if (post.status === 'publishing') {
-      const repaired = await this.scheduler.createJobsForPost(postId);
+      const repaired = await this.scheduler.createJobsForPost(postId, { recoverTerminal: true });
+      if (repaired.length === 0 && !targets.some((t) => t.platformPostId || t.status === 'published')) {
+        await this.db.updatePost(postId, { status: 'failed' });
+        return { processed: 0, skipped: targets.length, jobIds: [], blocked: true };
+      }
       await send(repaired);
       const jobs = await this.db.listJobsByPost(postId);
       return { processed: repaired.length, skipped: jobs.length - repaired.length, jobIds: jobs.map((j) => j.id) };
@@ -260,18 +272,28 @@ export class PostService {
       });
     }
     await this.db.updatePost(postId, { status: 'publishing', publishedAt: null });
-    const jobIds = await this.scheduler.createJobsForPost(postId);
+    const jobIds = await this.scheduler.createJobsForPost(postId, { recoverTerminal: true });
+    if (jobIds.length === 0 && !targets.some((t) => t.platformPostId || t.status === 'published')) {
+      // Do not leave the post stuck in `publishing` with nothing runnable.
+      await this.db.updatePost(postId, { status: 'failed' });
+      return { processed: 0, skipped: targets.length, jobIds: [], blocked: true };
+    }
     await send(jobIds);
     return { processed: jobIds.length, skipped: 0, jobIds };
   }
 
-  async cancelPost(postId: string, userId: string): Promise<void> {
+  async cancelPost(postId: string, userId: string): Promise<boolean> {
     const post = await this.db.getPost(postId);
     if (!post) throw new Error('Post not found');
     if (post.userId !== userId) throw new Error('Not authorized');
     if (post.status === 'published') throw new Error('Published posts cannot be cancelled');
 
-    await this.db.updatePost(postId, { status: 'cancelled' });
+    // Atomic with respect to worker claiming: either this update wins before a
+    // claim (lockJob then refuses the cancelled post), or a fresh claim exists
+    // and cancellation is refused rather than racing the platform call.
+    const cancelled = await this.db.cancelPostIfUnclaimed(postId);
+    if (!cancelled) return false;
+
     const targets = await this.db.listTargetsByPost(postId);
     for (const target of targets) {
       if (target.status === 'draft' || target.status === 'scheduled' || target.status === 'publishing') {
@@ -279,6 +301,7 @@ export class PostService {
       }
     }
     await this.db.cancelJobsForPost(postId);
+    return true;
   }
 
   async getDeliveries(postId: string, userId: string): Promise<{ post: Post; deliveries: DeliveryView[]; partial: boolean } | null> {

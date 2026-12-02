@@ -44,6 +44,17 @@ export class RateLimitError extends AdapterError {
 }
 
 /**
+ * The platform may have accepted the request, but the adapter cannot prove it
+ * (e.g. a successful response had no ID). Never retry this automatically.
+ */
+export class UncertainPublishError extends AdapterError {
+  constructor(platform: Platform, code: string, message: string, raw?: unknown) {
+    super(platform, code, message, undefined, false, raw);
+    this.name = 'UncertainPublishError';
+  }
+}
+
+/**
  * Decrypt a token stored in social_accounts. In tests (and any deployment
  * without ENCRYPTION_KEY) the value is already plaintext, so return it as-is.
  * Production always has ENCRYPTION_KEY because account tokens are encrypted

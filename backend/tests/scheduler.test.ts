@@ -3,11 +3,12 @@
  * Uses the fake D1 database and a fake adapter registry.
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { FakeD1Database } from './mocks/d1';
 import { Database } from '../src/db';
 import { Scheduler, DueJobWithContext } from '../src/services/scheduler';
 import { AdapterRegistry } from '../src/adapters/registry';
+import { AdapterError, RateLimitError } from '../src/adapters/base';
 import { SocialAccount, Post, PostPlatformTarget, Platform } from '../src/types';
 
 function makeDb(): Database {
@@ -82,15 +83,11 @@ class FakeAdapter {
   async publish(input: any) {
     this.publishCalls.push(input);
     if (this.shouldFail) {
-      const err: any = new Error('boom');
-      err.retryable = true;
-      throw err;
+      throw new RateLimitError('x', 'boom', 1);
     }
     if (this.failOnce) {
       this.failOnce = false;
-      const err: any = new Error('temporary');
-      err.retryable = true;
-      throw err;
+      throw new RateLimitError('x', 'temporary', 1);
     }
     return { platform: input.target.platform, status: 'success', platformPostId: 'pp-' + Math.floor(Math.random() * 100000), platformUrl: 'https://example.com/post', publishedAt: new Date().toISOString() };
   }
@@ -227,11 +224,194 @@ describe('scheduler', () => {
       const updated = await db.getJob(ids[0]);
       if (!updated) break;
       enriched.attempt = updated.attempt;
-      enriched.target = { ...updated, platformPostId: null } as any;
+      enriched.target = (await db.getTarget('target-post-1-x'))!;
       if (updated.status === 'dlq') break;
     }
     const final = await db.getJob(ids[0]);
     expect(final?.status).toBe('dlq');
     expect(failing.publishCalls.length).toBe(5); // max attempts
+  });
+
+  it('marks a successful platform call as uncertain when the result cannot be persisted', async () => {
+    const fake = (db as any).db as FakeD1Database;
+    fake.seed('publish_jobs', []);
+    const ids = await sched.createJobsForPost('post-1');
+    const job = await db.getJob(ids[0]);
+    const enriched: DueJobWithContext = {
+      ...job!,
+      post: makePost(),
+      account: makeAccount('x'),
+      target: makeTarget('post-1', 'x'),
+    };
+    const originalUpdate = db.updateTarget.bind(db);
+    let failed = false;
+    vi.spyOn(db, 'updateTarget').mockImplementation(async (id, updates) => {
+      if (updates.status === 'published' && !failed) {
+        failed = true;
+        throw new Error('D1 write failed after platform accepted the post');
+      }
+      return originalUpdate(id, updates);
+    });
+
+    const result = await sched.processJob(enriched, 'worker-1', []);
+    expect(result.processed).toBe(true);
+    expect(adapters.get('x')!.publishCalls.length).toBe(1);
+    expect((await db.getJob(ids[0]))?.status).toBe('dlq');
+    const target = await db.getTarget('target-post-1-x');
+    expect(target?.uncertainAt).toBeTruthy();
+    expect(target?.errorCode).toBe('UNCERTAIN');
+  });
+
+  it('recovers an interrupted started attempt as uncertain without republishing', async () => {
+    const fake = (db as any).db as FakeD1Database;
+    fake.seed('post_platform_targets', [{ ...makeTarget('post-1', 'x'), status: 'publishing' }]);
+    fake.seed('publish_jobs', [{
+      id: 'job-crashed',
+      postId: 'post-1',
+      accountId: 'acc-1',
+      platform: 'x',
+      status: 'processing',
+      attempt: 1,
+      maxAttempts: 5,
+      nextRunAt: new Date(Date.now() - 60_000).toISOString(),
+      lockedBy: 'dead-worker',
+      lockedAt: new Date(Date.now() - 11 * 60_000).toISOString(),
+      idempotencyKey: 'post-1:target:target-post-1-x',
+      lastError: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    }]);
+    fake.seed('delivery_attempts', [{
+      id: 'attempt-1',
+      targetId: 'target-post-1-x',
+      jobId: 'job-crashed',
+      postId: 'post-1',
+      platform: 'x',
+      attempt: 1,
+      status: 'started',
+      startedAt: new Date().toISOString(),
+      createdAt: new Date().toISOString(),
+    }]);
+    const job = await db.getJob('job-crashed');
+    const enriched: DueJobWithContext = {
+      ...job!,
+      post: makePost(),
+      account: makeAccount('x'),
+      target: (await db.getTarget('target-post-1-x'))!,
+    };
+
+    const result = await sched.processJob(enriched, 'worker-2', []);
+    expect(result.processed).toBe(true);
+    expect(adapters.get('x')!.publishCalls.length).toBe(0);
+    expect((await db.getJob('job-crashed'))?.status).toBe('dlq');
+    expect((await db.getTarget('target-post-1-x'))?.uncertainAt).toBeTruthy();
+  });
+
+  it('recovers an explicit DLQ job while preserving its identity and idempotency key', async () => {
+    const fake = (db as any).db as FakeD1Database;
+    fake.seed('post_platform_targets', [{ ...makeTarget('post-1', 'x'), status: 'failed' }]);
+    fake.seed('publish_jobs', [{
+      id: 'job-dlq',
+      postId: 'post-1',
+      accountId: 'acc-1',
+      platform: 'x',
+      status: 'dlq',
+      attempt: 3,
+      maxAttempts: 5,
+      nextRunAt: new Date().toISOString(),
+      lockedBy: null,
+      lockedAt: null,
+      idempotencyKey: 'post-1:target:target-post-1-x',
+      lastError: 'boom',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    }]);
+
+    const first = await sched.createJobsForPost('post-1', { recoverTerminal: true });
+    const second = await sched.createJobsForPost('post-1', { recoverTerminal: true });
+    expect(first).toEqual(['job-dlq']);
+    expect(second).toEqual(['job-dlq']);
+    const recovered = await db.getJob('job-dlq');
+    expect(recovered?.status).toBe('pending');
+    expect(recovered?.attempt).toBe(0);
+    expect(recovered?.idempotencyKey).toBe('post-1:target:target-post-1-x');
+  });
+
+  it('does not auto-recover a DLQ job with an open platform attempt', async () => {
+    const fake = (db as any).db as FakeD1Database;
+    fake.seed('post_platform_targets', [{ ...makeTarget('post-1', 'x'), status: 'failed' }]);
+    fake.seed('publish_jobs', [{
+      id: 'job-dlq',
+      postId: 'post-1',
+      accountId: 'acc-1',
+      platform: 'x',
+      status: 'dlq',
+      attempt: 1,
+      maxAttempts: 5,
+      nextRunAt: new Date().toISOString(),
+      lockedBy: null,
+      lockedAt: null,
+      idempotencyKey: 'post-1:target:target-post-1-x',
+      lastError: 'network',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    }]);
+    fake.seed('delivery_attempts', [{
+      id: 'attempt-open',
+      targetId: 'target-post-1-x',
+      jobId: 'job-dlq',
+      postId: 'post-1',
+      platform: 'x',
+      attempt: 1,
+      status: 'started',
+      startedAt: new Date().toISOString(),
+      createdAt: new Date().toISOString(),
+    }]);
+
+    const ids = await sched.createJobsForPost('post-1', { recoverTerminal: true });
+    expect(ids).toEqual([]);
+    expect((await db.getJob('job-dlq'))?.status).toBe('dlq');
+    expect((await db.getTarget('target-post-1-x'))?.uncertainAt).toBeTruthy();
+  });
+
+  it('does not automatically retry a platform 5xx response to a publish write', async () => {
+    const failing = new FakeAdapter();
+    failing.publish = async (input: any) => {
+      failing.publishCalls.push(input);
+      throw new AdapterError('x', 'UPSTREAM_500', 'gateway error', 500, true);
+    };
+    adapters.set('x', failing);
+    sched = makeScheduler(db, adapters);
+    const fake = (db as any).db as FakeD1Database;
+    fake.seed('publish_jobs', []);
+    const ids = await sched.createJobsForPost('post-1');
+    const job = await db.getJob(ids[0]);
+    const enriched: DueJobWithContext = {
+      ...job!,
+      post: makePost(),
+      account: makeAccount('x'),
+      target: makeTarget('post-1', 'x'),
+    };
+
+    await sched.processJob(enriched, 'worker-1', []);
+    expect(failing.publishCalls.length).toBe(1);
+    expect((await db.getJob(ids[0]))?.status).toBe('dlq');
+    expect((await db.getTarget('target-post-1-x'))?.uncertainAt).toBeTruthy();
+  });
+
+  it('does not publish a job whose post was cancelled before the claim', async () => {
+    const fake = (db as any).db as FakeD1Database;
+    fake.seed('posts', [{ ...makePost(), status: 'cancelled' }]);
+    fake.seed('publish_jobs', []);
+    const ids = await sched.createJobsForPost('post-1');
+    const job = await db.getJob(ids[0]);
+    const enriched: DueJobWithContext = {
+      ...job!,
+      post: { ...makePost(), status: 'cancelled' },
+      account: makeAccount('x'),
+      target: makeTarget('post-1', 'x'),
+    };
+    await sched.processJob(enriched, 'worker-1', []);
+    expect(adapters.get('x')!.publishCalls.length).toBe(0);
   });
 });

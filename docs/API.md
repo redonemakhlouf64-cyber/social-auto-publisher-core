@@ -177,7 +177,7 @@ Response (`201` for a new post, `200` for replay):
 | DELETE | `/posts/:id` | Delete post |
 | POST | `/posts/:id/publish` | Publish now |
 | POST | `/posts/:id/schedule` | `{ "scheduledAt": "..." }` |
-| POST | `/posts/:id/cancel` | Cancel pending deliveries |
+| POST | `/posts/:id/cancel` | Cancel pending deliveries; returns `409 ACTIVE_DELIVERY` if a worker holds a fresh claim |
 | GET | `/posts/:id/deliveries` | Per-platform delivery records |
 | GET | `/posts/deliveries/recent?limit=` | Recent delivery feed |
 | POST | `/posts/:id/deliveries/:targetId/retry` | Retry one delivery |
@@ -256,13 +256,17 @@ Content-Type: application/json
 ```
 
 The dashboard asks for confirmation first. This protects against duplicate
-public posts after a timeout.
+public posts after a timeout. Explicit `POST /posts/:id/publish` or
+`POST /posts/:id/schedule` also recovers terminal DLQ jobs while preserving the
+same job ID and idempotency key; recovery is refused and marked `uncertain` if
+an open platform attempt exists.
 
 Queue endpoints:
 
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/queue` | Caller-scoped counts and recent jobs |
+| GET | `/queue/dlq` | Caller-scoped terminal DLQ jobs with target uncertainty metadata |
 | POST | `/queue/retry/:id` | Retry a failed/DLQ job; `confirmUncertain` required for uncertain |
 
 ## Optional browser bridge

@@ -6,25 +6,42 @@
 - **Base:** `main` at `2758f7bd08dbf3fbcb36330e3212dab36c1304f8`
 - **Review date:** 2026-12-02
 - **Review type:** read-only pre-merge security and production-readiness review
-- **Final recommendation:** **NOT READY FOR MERGE**
+- **Remediation date:** 2026-12-02
+- **Remediation commit:** Phase 2 commit on the PR branch (see PR #1 latest commit)
+- **Original recommendation:** **NOT READY FOR MERGE**
+- **Updated recommendation:** **READY FOR RE-REVIEW**
 
-This review did not merge, deploy, apply migrations remotely, rotate keys, create real posts, or modify production resources or data. The only file added by this review is this document.
+This review did not merge, deploy, apply migrations remotely, rotate keys, create real posts, or modify production resources or data. Phase 2 remediation changed code, tests, and documentation only; it did not merge or deploy.
+
+---
+
+## 0. Phase 2 remediation status
+
+The four Critical findings (C-1 through C-4) and H-1, H-2, and H-5 have been remediated with code changes and regression tests. H-3, H-4, and H-6 remain outside this remediation scope. The platform adapter contracts are corrected but still **not live-verified** because no X, Meta, or Pinterest credentials or approvals were available.
+
+| Finding | Root cause | Remediation and code evidence | Regression evidence | Status |
+|---|---|---|---|---|
+| C-1 | ISO-8601 `locked_at` values were compared lexically with SQLite `datetime()` strings. | `backend/src/db.ts` now compares `julianday(locked_at)` against a JavaScript-generated ISO cutoff in both `listDueJobs()` and `lockJob()`, reclaiming expired, boundary, null, and malformed locks. The same claim predicate refuses cancelled posts. | `backend/tests/db-locks.test.ts` runs against real Node SQLite; covers active, expired, exactly-at-boundary, malformed, never-locked, concurrent claim, and cancellation-vs-claim. | **IMPLEMENTED AND TESTED** |
+| C-2 | X create-post used form encoding at `/2/tweets.json`; the official contract is JSON at `POST /2/tweets`. | `backend/src/adapters/x.ts` now uses the official `https://api.x.com/2/tweets` endpoint, `Content-Type: application/json`, a `{text, media:{media_ids}}` body, OAuth 1.0a signing without treating JSON body fields as form parameters, and an uncertain result when a 2xx lacks an ID. | `backend/tests/adapters/x.test.ts` asserts the official URL/content type/JSON body/signature and covers 400, 401, 429, and missing-ID responses. | **IMPLEMENTED BUT NOT PRODUCTION-VERIFIED** — no X credentials/live call. |
+| C-3 | Pinterest token exchange omitted Basic auth, account/pin responses were parsed as envelopes instead of flat v5 objects, and tokens were placed in query strings. | `backend/src/adapters/pinterest.ts` now uses HTTP Basic for code exchange/refresh, Bearer headers for account/boards/pins, flat `Account`/`Pin` parsing, official Pinterest pin URLs, non-empty media checks, and uncertain handling for a 2xx pin without an ID. | `backend/tests/adapters/pinterest.test.ts` asserts Basic/Bearer headers, flat schemas, refresh behavior, board listing, validation/rate limit, missing ID, and media requirements. | **IMPLEMENTED BUT NOT PRODUCTION-VERIFIED** — no Pinterest credentials/live call. |
+| C-4 | A success response followed by a D1 failure entered the generic failure path and could be retried. | `backend/src/services/scheduler.ts` persists the platform result first; any post-`publish()` unknown/5xx/persistence failure becomes `uncertain`, never an automatic retry. A durable `started` delivery attempt is written before the platform call; stale recovery finds it and marks the delivery uncertain. Later log/audit failures no longer downgrade a persisted success. | `backend/tests/scheduler.test.ts` injects a failure on the published-target write after a mocked platform success, asserts uncertainty/DLQ/no republish; covers 5xx uncertainty and interrupted-attempt recovery. | **IMPLEMENTED AND TESTED** |
+| H-1 | `createJobsForPost()` ignored terminal `dlq` jobs, so publish/schedule could return zero jobs. | `backend/src/services/scheduler.ts` supports explicit `recoverTerminal`, preserving the same job ID/idempotency key and refusing recovery when an open platform attempt exists. `publishNow()` and rescheduling use it. `GET /queue/dlq` exposes a safe, caller-scoped DLQ view; retry endpoints close open attempts first. `publishNow()` now marks the post failed and returns a blocked result when no delivery is runnable, instead of leaving it `publishing`. | `backend/tests/scheduler.test.ts` covers DLQ recovery identity/idempotency, repeated recovery without a new job, and refusal when an open attempt exists; `backend/tests/publishing.test.ts` covers the blocked/no-runnable path. | **IMPLEMENTED AND TESTED** |
+| H-2 | Cancellation could race a worker after its pre-lock check. | `backend/src/db.ts` adds `cancelPostIfUnclaimed()`, a single conditional update that refuses while a fresh processing claim exists; `lockJob()` refuses a cancelled post. The scheduler re-reads post/target after claiming. The API returns 409 `ACTIVE_DELIVERY` instead of racing. | `backend/tests/db-locks.test.ts` interleaves a fresh claim with cancellation and proves exactly one side wins; scheduler test covers a pre-cancelled post. | **IMPLEMENTED AND TESTED** |
+| H-5 | A Facebook photo 2xx without an ID returned `null` and fell through to a second feed post. | `backend/src/adapters/facebook.ts` treats missing photo/feed IDs as `UncertainPublishError`, never falls back after a photo request, and classifies network/unknown photo failures as uncertain while preserving definitive 4xx failures. | `backend/tests/adapters/facebook.test.ts` asserts no feed request after ambiguous photo/missing-ID responses, no fallback after 400, uncertain network failure, and feed missing-ID uncertainty. | **IMPLEMENTED AND TESTED** |
+
+Regression totals after remediation: backend **13 files / 95 tests**, frontend **2 files / 11 tests**, browser bridge **6 tests**. Backend/frontend typecheck, lint, and production build pass.
 
 ---
 
 ## 1. Executive assessment
 
-The PR adds a coherent unified publishing layer: additive schema, per-target delivery state and attempt history, deterministic job keys, a media route, platform overrides, a dashboard, and an optional browser bridge that is restricted to session checks rather than browser publishing. The migration is additive, the repository remains clean, and the available local test suites and CI run pass.
+The PR adds a coherent unified publishing layer: additive schema, per-target delivery state and attempt history, deterministic job keys, a media route, platform overrides, a dashboard, and an optional browser bridge that is restricted to session checks rather than browser publishing. The migration is additive and the repository remains clean.
 
-The passing tests are **not sufficient to establish production readiness**. Three core-publishing problems remain:
+The original review blocked merge on three core-publishing defects: broken stale-lock recovery, non-conforming X/Pinterest contracts, and duplicate-publish risk after a post-success D1 failure. Phase 2 corrected those defects, added durable uncertain-state recovery, fixed terminal DLQ recovery and cancellation races, and removed the Facebook photo/feed duplicate path. The tests now include real SQLite lock semantics and fault-injection cases rather than only happy-path mocks.
 
-1. **Stale job recovery is broken by a SQLite timestamp-format mismatch.** A Worker crash after locking a job can leave that job stuck in `processing` forever, with no cron recovery.
-2. **X and Pinterest do not conform to their official API contracts.** The X adapter sends a form body to a legacy-looking endpoint, and the Pinterest adapter expects response envelopes that the official v5 API does not return. The adapter tests mock those same incorrect shapes, so green tests do not validate the integrations.
-3. **A successful external publish followed by a D1 write error can be classified as retryable**, which can produce a duplicate public post. This undermines the central idempotency guarantee.
+Passing tests still do **not** establish production readiness. X, Meta, and Pinterest have not been live-verified; the browser bridge has not run on a Chromium host; and the original High findings H-3 (PATCH validation/tenant scoping), H-4 (raw upstream error retention), and H-6 (rate limiting) remain open. No live OAuth, publishing, production migration, deployment, or dashboard authentication was performed.
 
-In addition, terminal DLQ jobs cannot be recovered through the documented publish/schedule routes, cancellation does not stop an in-flight publish, tenant-isolation assumptions are only safe because the current deployment is single-owner, and the optional browser bridge has transport/deployment hardening gaps.
-
-No live platform OAuth, publishing, dashboard authentication, production migration, or browser/Chromium validation has been performed. The resulting recommendation is therefore not ready for merge until the Critical and High findings below are fixed and the required live checks are completed.
+The updated recommendation is **READY FOR RE-REVIEW**, not ready for merge or deployment. A fresh review should inspect the remediation diff and decide whether to fix the remaining High findings before any merge authorization.
 
 ---
 
@@ -456,24 +473,23 @@ The diff is additive where it matters: migration `0002` adds columns/tables and 
 ### 4.6 Idempotency, queues, retries, and recovery
 
 - Deterministic keys (`post:target:<targetId>`) and unique indexes are a sound direction.
-- Duplicate prevention based on persisted `platformPostId` works only if the ID is durably written after a real publish.
-- C-1 breaks stale-lock recovery.
-- C-4 can convert a post-success D1 error into a duplicate publish.
-- H-1 prevents terminal DLQ jobs from being recovered through publish/schedule.
-- H-2 allows cancellation to be overwritten by an in-flight publish.
-- The uncertain path correctly avoids automatic retry for network/timeout failures, but it does not cover post-call persistence failures.
-- Tests cover happy-path dedup, basic locking, and retry behavior, but not these failure interleavings.
+- C-1 is fixed: stale locks use parsed-instant comparison and malformed/null locks are reclaimable.
+- C-4 is fixed for observable local failures: the platform ID is persisted first, post-call unknown/5xx/persistence failures become uncertain, and a durable `started` attempt prevents automatic republishing after an interrupted call.
+- H-1 is fixed for explicit publish/schedule intent: terminal DLQ jobs retain identity/idempotency and are requeued only when no open platform attempt exists.
+- H-2 is fixed by an atomic cancellation-vs-claim update and a post-claim re-read.
+- Tests now cover real SQLite lock semantics, concurrent claims, cancellation races, DLQ recovery, post-success D1 failure injection, 5xx uncertainty, and interrupted-attempt recovery.
+- Residual limitation: if both the target write and every secondary status write fail during a full D1 outage, the platform ID cannot be recovered locally; the delivery remains recoverable as uncertain, not automatically republished. Queue delivery is still at-least-once, with worker locking as the final duplicate guard.
 
-**Assessment:** the design is directionally correct but not production-safe. Recovery and failure atomicity need dedicated tests and fixes.
+**Assessment:** the failure model is substantially safer and test-backed. Live D1/queue failure injection remains required before production use.
 
 ### 4.7 Platform adapters
 
-- **X:** contract mismatch (C-2); test mocks the wrong request shape; no live verification.
-- **Pinterest:** contract mismatch in OAuth, account response, pin response, and token placement (C-3); tests mock the wrong shapes.
-- **Facebook:** page token and photo/feed flow are plausible, but no live app-review/credential verification; current Graph version has a near-term deprecation date (L-3). The photo-upload fallback duplicate risk is H-5 and needs a failure-injection test.
-- Adapter tests are mostly mock-contract tests: they establish that the code calls what the code expects, not that the platform accepts it.
+- **X:** C-2 contract corrected to JSON `POST /2/tweets`; OAuth signing and error/rate-limit paths are covered by mocks. No live X call.
+- **Pinterest:** C-3 corrected to Basic token auth, Bearer API auth, and flat v5 Account/Pin schemas. Board listing and media requirements are covered by mocks. No live Pinterest call.
+- **Facebook:** H-5 photo/feed fallback duplicate path is removed and covered by failure-injection tests. No Meta app-review/credential verification; Graph v21.0 remains a near-term deprecation item (L-3).
+- Adapter tests now assert official request/response shapes, but remain mock-contract tests; only a sandbox/live call can prove platform acceptance.
 
-**Assessment:** Facebook is externally blocked; X and Pinterest are not contract-validated and should not be treated as working integrations.
+**Assessment:** contracts are corrected and regression-tested. Facebook remains externally blocked; X and Pinterest remain not production-verified pending live credentials.
 
 ### 4.8 Browser bridge
 
@@ -512,17 +528,20 @@ The diff is additive where it matters: migration `0002` adds columns/tables and 
 
 | Area | Command | Result |
 |---|---|---|
-| Backend + frontend | `npm test` (repository root) | 12 backend files / 71 tests passed; 2 frontend files / 11 tests passed |
+| Backend | `cd backend && npm test` | **13 files / 95 tests passed** |
+| Backend typecheck/lint | `cd backend && npm run typecheck && npm run lint` | passed |
+| Frontend | `cd frontend && npm test` | 2 files / 11 tests passed |
+| Frontend typecheck/build | `cd frontend && npm run typecheck && npm run build` | passed; production build succeeded |
 | Browser bridge | `cd browser-bridge && npm test` | 6 tests passed |
-| Backend typecheck/lint | `npm run typecheck`, `npm run lint` | passed in this review session |
-| Frontend typecheck/lint/test/build | `npm run typecheck`, `npm run lint`, `npm test`, `npm run build` | passed in this review session; production build succeeded |
-| Migration `0001` + `0002` | Python `sqlite3` `executescript` on a temporary database | both migrations applied; new columns/tables/indexes present; legacy row and multiple null-idempotency targets accepted |
-| Stale-lock proof | SQLite comparison | `'2026-12-02T11:00:00.000Z' < datetime('now','-10 minutes')` returned `0`, confirming the C-1 format mismatch |
+| Real SQLite lock/recovery | `backend/tests/db-locks.test.ts` | active/expired/boundary/malformed/null locks, concurrent claim, and cancel-vs-claim passed |
+| Post-success D1 failure | `backend/tests/scheduler.test.ts` | mocked platform success + failed target persistence → `uncertain`/DLQ, no republish |
+| Migration `0001` + `0002` | local SQLite execution from the original review | both migrations applied; additive schema valid; no new migration was added in Phase 2 |
 
 ### CI evidence
 
-- Existing CI run `46875318390` is recorded as passing all jobs for commit `81f41c8d90330bad78c15041d98f584f9f05ed9a`.
-- Passing CI does not prove platform API compatibility because the adapter tests use self-authored mocks.
+- Existing CI run `46875318390` passed all jobs for implementation commit `81f41c8d90330bad78c15041d98f584f9f05ed9a`.
+- A new CI run is required for the Phase 2 remediation commit; local tests/typecheck/lint/build pass, but CI has not yet been re-run for this commit at the time of writing.
+- Passing CI still does not prove platform API compatibility because the adapter tests use mocks.
 
 ### Not tested
 
@@ -537,10 +556,10 @@ The diff is additive where it matters: migration `0002` adds columns/tables and 
 
 ### Test quality caveats
 
-- `backend/tests/adapters/x.test.ts` asserts form-encoded `/tweets.json`, which is contrary to the official X contract (C-2).
-- `backend/tests/adapters/pinterest.test.ts` asserts `{ data: [...] }` and `{ data: { ... } }`, which are contrary to the official Pinterest response schemas (C-3).
-- The scheduler tests exercise a fake database and do not reproduce D1/SQLite timestamp comparison semantics (C-1).
-- No failure-injection test covers “platform success, then D1 failure” (C-4), DLQ rescheduling (H-1), or cancellation during an in-flight publish (H-2).
+- Adapter tests now assert the corrected official request/response shapes, but they are still mocks and cannot prove live platform acceptance.
+- C-1 has a real SQLite regression test; the remaining scheduler tests use the fake D1 database for state-machine behavior.
+- C-4, H-1, and H-2 failure/concurrency tests are present; they are local fault-injection tests, not production D1/Queue experiments.
+- H-3, H-4, and H-6 remain open and are not mitigated by the Phase 2 tests.
 
 ---
 
@@ -552,13 +571,13 @@ Statuses use the required vocabulary only.
 |---|---|---|
 | Unified post creation, targets, per-platform overrides | **IMPLEMENTED AND TESTED** | Unit tests and normalizer coverage; live platform acceptance not tested |
 | Delivery state and attempt history | **IMPLEMENTED AND TESTED** | Unit tests; production behavior unverified; raw error retention issue H-4 |
-| Idempotent post creation | **IMPLEMENTED AND TESTED** | Creation-key replay tests pass; post-publish failure duplicate risk remains C-4 |
-| Job locking and restart recovery | **IMPLEMENTED BUT NOT PRODUCTION-VERIFIED** | Stale-lock SQL defect C-1; no database-backed recovery test |
-| Retry/backoff/DLQ and uncertain delivery | **IMPLEMENTED BUT NOT PRODUCTION-VERIFIED** | Tests cover basic paths; terminal DLQ recovery/cancellation gaps H-1/H-2; no live queue test |
+| Idempotent post creation | **IMPLEMENTED AND TESTED** | Creation-key replay tests pass; C-4 post-success persistence failure now becomes uncertain |
+| Job locking and restart recovery | **IMPLEMENTED AND TESTED** | Real-SQLite tests cover stale/boundary/malformed locks and concurrent claims; production D1 timing not exercised |
+| Retry/backoff/DLQ and uncertain delivery | **IMPLEMENTED AND TESTED** | DLQ inspection/recovery, uncertain confirmation, cancellation/claim races, and interrupted-attempt recovery covered; no live queue test |
 | Media upload and public R2 delivery | **IMPLEMENTED BUT NOT PRODUCTION-VERIFIED** | Unit/type checks pass; no production upload; content sniffing/cache gaps M-2 |
-| X publishing | **IMPLEMENTED BUT NOT PRODUCTION-VERIFIED** | Official contract mismatch C-2; no X credentials/live test |
-| Facebook publishing | **BLOCKED BY EXTERNAL CREDENTIALS** | No Meta app/page credentials or app-review approval; H-5 duplicate-feed risk; no live test |
-| Pinterest publishing | **IMPLEMENTED BUT NOT PRODUCTION-VERIFIED** | Contract mismatch C-3; no Pinterest credentials/live test |
+| X publishing | **IMPLEMENTED BUT NOT PRODUCTION-VERIFIED** | C-2 contract corrected and mock-tested; no X credentials/live test |
+| Facebook publishing | **BLOCKED BY EXTERNAL CREDENTIALS** | No Meta app/page credentials or app-review approval; H-5 duplicate-feed path fixed; no live test |
+| Pinterest publishing | **IMPLEMENTED BUT NOT PRODUCTION-VERIFIED** | C-3 contract corrected and mock-tested; no Pinterest credentials/live test |
 | Optional browser bridge | **IMPLEMENTED BUT NOT PRODUCTION-VERIFIED** | 6 unit tests pass; no Playwright/Chromium host or live Worker connection; M-3 |
 | Dashboard | **IMPLEMENTED AND TESTED** | Typecheck/lint/unit/build pass; authenticated production verification unconfirmed; L-1 |
 | AI-assisted generation | **BLOCKED BY EXTERNAL CREDENTIALS** | No AI provider keys |
@@ -587,15 +606,15 @@ No credential values were read, printed, or changed during this review.
 
 ### Blocking — must be complete before merge
 
-- [ ] Fix C-1: make stale-lock comparison format-consistent. Add a real SQLite/D1-backed recovery test.
-- [ ] Fix C-4: make post-success persistence failure `uncertain` or non-retryable; add fault-injection tests proving no duplicate publish.
-- [ ] Fix C-2: convert X create-post to the official JSON `/2/tweets` contract and replace the self-referential mock assertion.
-- [ ] Fix C-3: correct Pinterest OAuth (Basic auth), Bearer token usage, account response, pin response, and official-schema fixtures.
-- [ ] Fix H-1: make explicit publish/schedule recover terminal DLQ jobs or fail clearly without leaving a stuck post.
-- [ ] Fix H-2: prevent cancellation from being overwritten by an in-flight publish; add a concurrency test.
+- [x] Fix C-1: make stale-lock comparison format-consistent. Added a real SQLite-backed recovery test.
+- [x] Fix C-4: make post-success persistence failure `uncertain` or non-retryable; added fault-injection tests proving no automatic republish.
+- [x] Fix C-2: convert X create-post to the official JSON `/2/tweets` contract and assert the official request shape.
+- [x] Fix C-3: correct Pinterest OAuth (Basic auth), Bearer token usage, account response, pin response, and official-schema fixtures.
+- [x] Fix H-1: explicit publish/schedule now recover terminal DLQ jobs while preserving identity, or refuse when an open attempt exists.
+- [x] Fix H-2: cancellation and worker claiming are mutually exclusive; concurrency test added.
 - [ ] Fix H-3: validate all PATCH fields, including media ownership and platform override limits/URLs.
 - [ ] Sanitize persisted platform errors (H-4) or change the documentation and access controls accordingly.
-- [ ] Fix H-5: never fall through to a Facebook feed post after a photo request whose result is ambiguous.
+- [x] Fix H-5: never fall through to a Facebook feed post after a photo request whose result is ambiguous.
 - [ ] Fix H-6: make the rate limit effective for unauthenticated requests and across Worker isolates.
 
 ### Required before production verification
@@ -621,6 +640,6 @@ No credential values were read, printed, or changed during this review.
 
 ## 9. Merge and deployment position
 
-The branch is a substantial, test-backed implementation effort and the additive migration is a good foundation. It is not ready for merge as a production-ready change because the core publish path still has a duplicate-publication risk and an unrecoverable stale-lock defect, and two platform adapters have contract mismatches hidden by mock tests.
+The Phase 2 remediation fixes all four Critical findings and H-1, H-2, and H-5 with code and regression tests. The branch is ready for a fresh review of the remediation diff. It is not authorized for merge or deployment here.
 
-No merge, deployment, remote migration, key rotation, or real publishing should occur from this review. Once the blocking checklist is complete, a fresh review should validate the corrected contracts and failure behavior before any deployment authorization is requested.
+No merge, deployment, remote migration, key rotation, or real publishing was performed. H-3, H-4, and H-6 remain open; X/Pinterest/Meta live verification, D1/Queue failure injection, and browser-host validation remain outstanding. A merge decision requires explicit owner authorization, and deployment remains a separate authorization step after the remaining findings and live checks are resolved.

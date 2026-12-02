@@ -33,6 +33,25 @@ export function queueRoutes(env: Env) {
     });
   });
 
+  r.get('/dlq', async (_req, _ctx) => {
+    return withAuthAndRateLimit(env, _req, async (_innerReq, c) => {
+      const rows = await c.db.queryAll<Record<string, unknown>>(
+        `SELECT j.id, j.post_id, j.account_id, j.platform, j.status, j.attempt,
+                j.max_attempts, j.next_run_at, j.last_error, j.updated_at,
+                t.id AS target_id, t.uncertain_at, t.platform_post_id, t.error_code,
+                t.error_message
+         FROM publish_jobs j
+         JOIN posts p ON p.id = j.post_id
+         LEFT JOIN post_platform_targets t
+           ON t.post_id = j.post_id AND t.account_id = j.account_id AND t.platform = j.platform
+         WHERE p.user_id = ?1 AND j.status = 'dlq'
+         ORDER BY j.updated_at DESC LIMIT 100`,
+        [c.userId],
+      );
+      return json({ deadLetter: rows });
+    });
+  });
+
   r.post('/retry/:id', async (_req, ctx) => {
     return withAuthAndRateLimit(env, _req, async (_innerReq, c) => {
       const jobId = ctx.params.id;
@@ -60,6 +79,14 @@ export function queueRoutes(env: Env) {
         }
       }
       const nextRunAt = new Date().toISOString();
+      await c.db.closeOpenDeliveryAttempts(
+        job.id,
+        target.uncertainAt ? 'uncertain' : 'failed',
+        target.uncertainAt ? 'UNCERTAIN' : 'RETRY',
+        target.uncertainAt
+          ? 'Operator confirmed a retry of an uncertain delivery.'
+          : 'Queue retry requested.',
+      );
       await c.db.resetJobForRetry(job.id, nextRunAt);
       await c.db.updateTarget(target.id, {
         status: 'scheduled',

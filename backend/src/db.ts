@@ -487,6 +487,32 @@ export class Database {
     );
   }
 
+  /**
+   * Atomically cancel a post only when no worker currently holds an active
+   * publish claim. Pairing this with the cancelled-post condition in
+   * lockJob() closes the cancel/claim race: either cancellation wins and no
+   * worker can claim the job, or the worker wins and cancellation is refused.
+   */
+  async cancelPostIfUnclaimed(postId: string): Promise<boolean> {
+    const staleBefore = new Date(Date.now() - 10 * 60_000).toISOString();
+    const res = await this.query(
+      `UPDATE posts
+       SET status = 'cancelled', updated_at = datetime('now')
+       WHERE id = ?1
+         AND status <> 'published'
+         AND NOT EXISTS (
+           SELECT 1 FROM publish_jobs j
+           WHERE j.post_id = posts.id
+             AND j.status = 'processing'
+             AND j.locked_by IS NOT NULL
+             AND j.locked_at IS NOT NULL
+             AND julianday(j.locked_at) > julianday(?2)
+         )`,
+      [postId, staleBefore],
+    );
+    return (res.meta?.changes ?? 0) > 0;
+  }
+
   async resetJobForRetry(id: string, nextRunAt: string): Promise<void> {
     await this.query(
       `UPDATE publish_jobs
@@ -499,14 +525,25 @@ export class Database {
 
   async listDueJobs(limit = 50): Promise<PublishJob[]> {
     const now = new Date().toISOString();
+    // Lock timestamps are stored as ISO-8601 by lockJob(). SQLite's datetime()
+    // returns a space-separated string, so a lexical comparison would treat a
+    // same-day ISO value as newer (`T` sorts after a space). Compare parsed
+    // instants instead, and reclaim malformed/missing lock timestamps so a
+    // crashed worker can never strand a job forever.
+    const staleBefore = new Date(Date.now() - 10 * 60_000).toISOString();
     return this.queryAll<PublishJob>(
       `SELECT * FROM publish_jobs
        WHERE (status IN ('pending', 'failed')
-              OR (status = 'processing' AND (locked_by IS NULL OR locked_at < datetime('now', '-10 minutes'))))
+              OR (status = 'processing' AND (
+                locked_by IS NULL
+                OR locked_at IS NULL
+                OR julianday(locked_at) IS NULL
+                OR julianday(locked_at) <= julianday(?2)
+              )))
          AND next_run_at <= ?1
        ORDER BY next_run_at ASC
-       LIMIT ?2`,
-      [now, limit],
+       LIMIT ?3`,
+      [now, staleBefore, limit],
     );
   }
 
@@ -516,13 +553,23 @@ export class Database {
 
   async lockJob(id: string, lockedBy: string): Promise<boolean> {
     const now = new Date().toISOString();
+    const staleBefore = new Date(Date.now() - 10 * 60_000).toISOString();
     const res = await this.query(
       `UPDATE publish_jobs
        SET status = 'processing', locked_by = ?1, locked_at = ?2, updated_at = datetime('now')
-       WHERE id = ?3
+       WHERE id = ?4
          AND (status IN ('pending', 'failed')
-              OR (status = 'processing' AND (locked_by IS NULL OR locked_at < datetime('now', '-10 minutes'))))`,
-      [lockedBy, now, id],
+              OR (status = 'processing' AND (
+                locked_by IS NULL
+                OR locked_at IS NULL
+                OR julianday(locked_at) IS NULL
+                OR julianday(locked_at) <= julianday(?3)
+              )))
+         AND NOT EXISTS (
+           SELECT 1 FROM posts p
+           WHERE p.id = publish_jobs.post_id AND p.status = 'cancelled'
+         )`,
+      [lockedBy, now, staleBefore, id],
     );
     return (res.meta?.changes ?? 0) > 0;
   }
@@ -659,6 +706,25 @@ export class Database {
     return this.queryAll<DeliveryAttempt>(
       'SELECT * FROM delivery_attempts WHERE post_id = ?1 ORDER BY attempt, created_at',
       [postId],
+    );
+  }
+
+  /**
+   * Close any still-open `started` attempt. A started row is the durable
+   * evidence that a platform call may have been sent; it must not be left open
+   * forever, but it also must not be silently treated as a clean failure.
+   */
+  async closeOpenDeliveryAttempts(
+    jobId: string,
+    status: Extract<DeliveryAttempt['status'], 'success' | 'failed' | 'uncertain'>,
+    errorCode?: string | null,
+    errorMessage?: string | null,
+  ): Promise<void> {
+    await this.query(
+      `UPDATE delivery_attempts
+       SET status = ?1, error_code = ?2, error_message = ?3, finished_at = ?4
+       WHERE job_id = ?5 AND status = 'started'`,
+      [status, errorCode ?? null, errorMessage?.slice(0, 500) ?? null, new Date().toISOString(), jobId],
     );
   }
 

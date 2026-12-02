@@ -219,4 +219,24 @@ describe('unified publishing', () => {
     expect(deliveries!.deliveries[0].state).toBe('uncertain');
     expect(deliveries!.deliveries[0].attempts.length).toBeGreaterThanOrEqual(2);
   });
+
+  it('fails clearly instead of leaving a post stuck when every delivery is uncertain', async () => {
+    seed(db, [account('x')]);
+    const svc = new PostService(db, makeScheduler(db, new Map<Platform, any>([['x', new OkAdapter()]])));
+    const created = await svc.createPost(
+      await normalisePostPayload(db, 'owner', { text: 'Hello', platforms: ['x'], idempotencyKey: 'blocked-1' }),
+    );
+    const target = (await db.listTargetsByPost(created.post.id))[0];
+    await db.updateTarget(target.id, {
+      status: 'failed',
+      uncertainAt: new Date().toISOString(),
+      errorCode: 'UNCERTAIN',
+      errorMessage: 'confirm required',
+    });
+
+    const result = await svc.publishNow(created.post.id, 'owner');
+    expect(result.blocked).toBe(true);
+    expect(result.jobIds).toEqual([]);
+    expect((await db.getPost(created.post.id))?.status).toBe('failed');
+  });
 });
