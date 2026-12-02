@@ -182,7 +182,8 @@ Locales: English (default), Arabic (RTL), French, German.
 - Code committed & organized: ✅
 - Backend checks: ✅ typecheck, lint, 36/36 tests passing in CI
 - Frontend checks: ✅ typecheck, lint, 6/6 tests, production build passing in CI
-- Database migrations: ✅ ready (`backend/migrations/0001_initial.sql`); applied automatically by the deploy workflow
+- Database migrations: ✅ applied to remote D1 (`0001_initial.sql`, 11 tables / 12 indexes, recorded in `d1_migrations`). The initial migration had a SQLite syntax bug (`DEFAULT datetime('now')`) that is now fixed.
+- Cloudflare resources: ✅ D1 `social-auto-publisher-core`, R2 `social-auto-publisher-core-media`, Queue `social-publish-queue` exist (verified read-only via API)
 - Cloudflare configuration: ✅ `wrangler.toml` (D1, R2, Queues, Cron, assets binding)
 - API documentation: ✅ (this README + inline OpenAPI-style docs)
 - Tests: ✅ written (vitest, mock adapters)
@@ -192,7 +193,7 @@ Locales: English (default), Arabic (RTL), French, German.
 - AI integration: ✅ implemented
 - Scheduling: ✅ implemented
 - Security: ✅ implemented (encryption, OAuth state, auth, rate limiting, audit logs)
-- Deployment verified: ⏳ not yet — CI is green, but `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` are not configured. Follow [DEPLOYMENT.md](./DEPLOYMENT.md).
+- Deployment verified: ⏳ not yet — CI is green and both Cloudflare GitHub secrets are configured, but the API token is **read-only** (Worker upload returns `403`). No Worker or public URL exists. Follow [DEPLOYMENT.md](./DEPLOYMENT.md) to replace the token with one that has Workers/D1/R2/Queues **Edit** permissions.
 
 ## Deployment
 
@@ -202,10 +203,10 @@ migrations, and post-deploy verification.
 
 ## Remaining blockers
 
-1. **Cloudflare deployment secrets:** `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` must be added as GitHub Actions secrets (see [DEPLOYMENT.md](./DEPLOYMENT.md)).
-2. **wrangler on Android arm64:** `workerd` is not compiled for Android arm64, so `wrangler dev`/`deploy` cannot run locally. Deploy from a Linux/macOS/Windows machine or through GitHub Actions Linux runners.
-3. **OAuth credentials:** You must create your own X, Meta (Facebook Pages), and Pinterest developer apps and set `TWITTER_CONSUMER_KEY/SECRET`, `FACEBOOK_APP_ID/SECRET`, `PINTEREST_APP_ID/SECRET`, plus callback URLs.
-4. **AI provider key:** Set at least one of `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`. Without one, `/api/v1/ai/*` returns a clear "no provider configured" error rather than faking generation.
+1. **Cloudflare API token is read-only (hard blocker):** `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` exist, but the token can only read. Worker upload/delete and the Worker secrets endpoint return `403 No access to the specified resource`. Replace the token with one that has **Workers Scripts: Edit**, **D1: Edit**, **Workers R2 Storage: Edit**, and **Queues: Edit** (see [DEPLOYMENT.md](./DEPLOYMENT.md)). No Worker or public URL exists until this is done.
+2. **wrangler on Android arm64:** `workerd` is not compiled for Android arm64, so `wrangler dev`/`deploy` cannot run locally. Deploy through GitHub Actions Linux runners.
+3. **OAuth credentials:** You must create your own X, Meta (Facebook Pages), and Pinterest developer apps and set `TWITTER_CONSUMER_KEY/SECRET`, `FACEBOOK_APP_ID/SECRET`, `PINTEREST_APP_ID/SECRET` as GitHub Secrets (the deploy workflow syncs them to the Worker), plus callback URLs.
+4. **AI provider key:** Set at least one of `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` as a GitHub Secret. Without one, `/api/v1/ai/*` returns a clear "no provider configured" error rather than faking generation.
 5. **Meta/Pinterest app review:** Some Facebook Pages and Pinterest permissions require app review before publishing to accounts other than your own. Adapters handle permission errors and expired tokens gracefully.
 
 ## Exact next steps for connecting social accounts
