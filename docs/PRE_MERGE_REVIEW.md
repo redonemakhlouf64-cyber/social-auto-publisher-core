@@ -513,9 +513,10 @@ The diff is additive where it matters: migration `0002` adds columns/tables and 
 
 ### 4.10 CI/CD
 
-- CI run `46875318390` passed all jobs according to the PR record.
+- Original CI run `46875318390` passed all jobs for the implementation commit.
+- Phase 2 CI run `46896295225` passed backend, frontend, and browser-bridge jobs for remediation commit `46d9038`.
 - Deployment is manual via `workflow_dispatch` and uses a production environment.
-- Local backend/frontend/bridge tests pass, but CI does not validate live platform contracts, stale-lock SQL behavior, or D1 failure injection.
+- CI runs the regression suites, but it still does not validate live platform contracts or production D1/Queue failure behavior.
 - `skip_migrations` and post-deploy secret sync are operational hazards (M-4).
 
 **Assessment:** CI is useful but not a production-readiness proof.
@@ -539,8 +540,8 @@ The diff is additive where it matters: migration `0002` adds columns/tables and 
 
 ### CI evidence
 
-- Existing CI run `46875318390` passed all jobs for implementation commit `81f41c8d90330bad78c15041d98f584f9f05ed9a`.
-- A new CI run is required for the Phase 2 remediation commit; local tests/typecheck/lint/build pass, but CI has not yet been re-run for this commit at the time of writing.
+- CI run `46875318390` passed all jobs for implementation commit `81f41c8d90330bad78c15041d98f584f9f05ed9a`.
+- Phase 2 CI run `46896295225` passed backend, frontend, and browser-bridge jobs for remediation commit `46d9038`.
 - Passing CI still does not prove platform API compatibility because the adapter tests use mocks.
 
 ### Not tested

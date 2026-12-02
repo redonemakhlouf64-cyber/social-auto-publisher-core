@@ -34,7 +34,7 @@ unchanged pending authorization.
 | Optional browser bridge | IMPLEMENTED BUT NOT PRODUCTION-VERIFIED | Node/Playwright service, HMAC auth, isolated profiles, tests; Chromium not run here |
 | Browser bridge dashboard | IMPLEMENTED | status, profiles, lifecycle, jobs; disabled state shown clearly |
 | D1 migration 0002 | IMPLEMENTED | Applied to a local SQLite copy of 0001 successfully; not applied remotely |
-| CI update | IMPLEMENTED | Added bridge test job; not yet run on GitHub |
+| CI update | IMPLEMENTED AND TESTED | Phase 2 run `46896295225`: backend, frontend, browser-bridge all pass |
 | Deploy workflow secret sync | IMPLEMENTED | Optional bridge secrets added; deployment not run |
 | Production deployment | NOT RUN | Requires explicit authorization; no secrets added here |
 | Live OAuth account connection | BLOCKED BY EXTERNAL CREDENTIALS | No X/Meta/Pinterest developer credentials configured |
@@ -88,7 +88,8 @@ Bridge process:
 
 1. Re-review the Phase 2 remediation diff and resolve or explicitly accept the
    remaining H-3, H-4, and H-6 findings.
-2. Re-run CI for the remediation commit.
+2. Confirm CI remains green after any further review changes (Phase 2 run
+   `46896295225` passed for the remediation code commit).
 3. Add OAuth app credentials and register callbacks:
    `https://<worker-host>/api/v1/auth/{x|facebook|pinterest}/callback`.
 4. Add an AI key if AI generation is required.
