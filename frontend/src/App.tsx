@@ -40,8 +40,7 @@ export default function App() {
         setLocale={setLocale}
         setDir={setDir}
         apiKeySet={apiKeySet}
-      />
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+      >
         {!apiKeySet ? (
           <ApiKeyGate locale={locale} onAuthenticated={() => setApiKeySet(true)} />
         ) : (
@@ -55,7 +54,7 @@ export default function App() {
             {view === 'settings' && <Settings locale={locale} onApiKeyChange={setApiKeySet} />}
           </>
         )}
-      </main>
+      </Layout>
     </div>
   );
 }

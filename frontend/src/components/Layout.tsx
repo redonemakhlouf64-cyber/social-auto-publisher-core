@@ -8,6 +8,7 @@ import { t, LOCALE_NAMES, Locale } from '../i18n';
 type View = 'overview' | 'studio' | 'calendar' | 'accounts' | 'queue' | 'analytics' | 'settings';
 
 type Props = {
+  children: React.ReactNode;
   view: View;
   setView: (v: View) => void;
   locale: Locale;
@@ -37,6 +38,7 @@ const LABELS: Record<View, string> = {
 };
 
 export default function Layout({
+  children,
   view,
   setView,
   locale,
@@ -174,6 +176,9 @@ export default function Layout({
             </div>
           </div>
         </header>
+        <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+          {children}
+        </main>
       </div>
     </div>
   );
