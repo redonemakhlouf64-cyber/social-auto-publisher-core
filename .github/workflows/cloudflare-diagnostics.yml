@@ -11,6 +11,10 @@ on:
         description: "Test temporary Worker upload/delete permissions"
         type: boolean
         default: false
+      probe_r2:
+        description: "Test R2 object write/read/delete"
+        type: boolean
+        default: false
 
 jobs:
   diagnose:
@@ -19,6 +23,13 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Wrangler
+        run: npm install --global wrangler
+
       - name: Token verify
         run: |
           echo "## Token verification"
@@ -104,3 +115,20 @@ jobs:
             "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$name")
           echo "Temporary Worker delete HTTP $del"
           rm -f "$body"
+
+      - name: R2 write/read/delete probe
+        if: ${{ inputs.probe_r2 == true }}
+        run: |
+          set -euo pipefail
+          bucket="social-auto-publisher-core-media"
+          key="smoke-test-${{ github.run_id }}.txt"
+          printf 'r2-smoke-ok' | wrangler r2 object put "$bucket/$key" --remote --pipe
+          got="$(wrangler r2 object get "$bucket/$key" --remote --pipe)"
+          if [ "$got" = "r2-smoke-ok" ]; then
+            echo "R2 read: OK"
+          else
+            echo "::error::R2 read returned unexpected content"
+            exit 1
+          fi
+          wrangler r2 object delete "$bucket/$key" --remote
+          echo "R2 write/read/delete: OK"
