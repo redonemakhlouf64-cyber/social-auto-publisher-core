@@ -39,14 +39,20 @@ describe('PinterestAdapter', () => {
     expect(authorizationUrl).toContain('pins%3Awrite');
   });
 
-  it('handleCallback exchanges code and identifies account', async () => {
+  it('exchanges the OAuth code with Basic auth and parses the flat account object', async () => {
     const a = new PinterestAdapter(envWithCreds());
-    mockFetch(async (url) => {
+    let tokenBody = '';
+    let tokenAuth = '';
+    let accountAuth = '';
+    mockFetch(async (url, init) => {
       if (url.includes('/oauth/token')) {
+        tokenBody = String(init?.body);
+        tokenAuth = String((init?.headers as Record<string, string>)?.Authorization ?? '');
         return new Response(JSON.stringify({ access_token: 'pin-at-1', refresh_token: 'pin-rt-1', expires_in: 86400 }), { status: 200 });
       }
       if (url.includes('/user_account')) {
-        return new Response(JSON.stringify({ data: [{ id: 'pin-user-1', username: 'pinner', profile_image: 'https://example.com/img.jpg' }] }), { status: 200 });
+        accountAuth = String((init?.headers as Record<string, string>)?.Authorization ?? '');
+        return new Response(JSON.stringify({ id: 'pin-user-1', username: 'pinner', profile_image: 'https://example.com/img.jpg' }), { status: 200 });
       }
       return new Response(JSON.stringify({}), { status: 200 });
     });
@@ -56,6 +62,11 @@ describe('PinterestAdapter', () => {
     expect(result.refreshToken).toBe('pin-rt-1');
     expect(result.platformAccountId).toBe('pin-user-1');
     expect(result.platformAccountName).toBe('pinner');
+    expect(tokenAuth).toBe(`Basic ${btoa('pin-app-id:pin-app-secret')}`);
+    expect(tokenBody).toContain('grant_type=authorization_code');
+    expect(tokenBody).toContain('code=pin-code-123');
+    expect(tokenBody).not.toContain('client_secret');
+    expect(accountAuth).toBe('Bearer pin-at-1');
   });
 
   it('publishes a pin to /pins with board_id and media_source', async () => {
@@ -66,7 +77,7 @@ describe('PinterestAdapter', () => {
         expect(body.board_id).toBe('board-1');
         expect(body.media_source.media_type).toBe('image_base64');
         expect(body.title).toBeTruthy();
-        return new Response(JSON.stringify({ data: { id: 'pin-999', link: 'https://pinterest.com/pin/999' } }), { status: 200 });
+        return new Response(JSON.stringify({ id: 'pin-999', link: 'https://example.com/destination' }), { status: 200 });
       }
       return new Response(JSON.stringify({}), { status: 200 });
     });
@@ -82,6 +93,7 @@ describe('PinterestAdapter', () => {
     const result = await a.publish({ account, post, target, media });
     expect(result.status).toBe('success');
     expect(result.platformPostId).toBe('pin-999');
+    expect(result.platformUrl).toBe('https://www.pinterest.com/pin/pin-999/');
   });
 
   it('decrypts the stored access token before calling Pinterest', async () => {
@@ -90,7 +102,7 @@ describe('PinterestAdapter', () => {
     let authHeader = '';
     mockFetch(async (_url, init) => {
       authHeader = String((init?.headers as Record<string, string>)?.Authorization ?? '');
-      return new Response(JSON.stringify({ data: { id: 'pin-1000' } }), { status: 200 });
+      return new Response(JSON.stringify({ id: 'pin-1000' }), { status: 200 });
     });
     const account: any = {
       id: 'acc-1', platform: 'pinterest', platformAccountId: 'pin-user-1',
@@ -109,9 +121,11 @@ describe('PinterestAdapter', () => {
     const a = new PinterestAdapter({ ...envWithCreds(), ENCRYPTION_KEY: ENC_KEY });
     const ciphertext = await encrypt(ENC_KEY, 'pin-refresh-token');
     let sentBody = '';
+    let sentAuth = '';
     mockFetch(async (url, init) => {
       if (url.includes('/oauth/token')) {
         sentBody = String(init?.body);
+        sentAuth = String((init?.headers as Record<string, string>)?.Authorization ?? '');
         return new Response(JSON.stringify({
           access_token: 'pin-new-access',
           refresh_token: 'pin-new-refresh',
@@ -132,5 +146,63 @@ describe('PinterestAdapter', () => {
     expect(result.refreshToken).toBe('pin-new-refresh');
     expect(sentBody).toContain('grant_type=refresh_token');
     expect(sentBody).toContain('refresh_token=pin-refresh-token');
+    expect(sentBody).not.toContain('client_secret');
+    expect(sentAuth).toBe(`Basic ${btoa('pin-app-id:pin-app-secret')}`);
+  });
+
+  function publishFixture() {
+    return {
+      account: {
+        id: 'acc-1', platform: 'pinterest', platformAccountId: 'pin-user-1',
+        accessTokenEncrypted: 'pin-at-1',
+        metadata: JSON.stringify({ selectedBoardId: 'board-1' }),
+      } as any,
+      post: { id: 'p1', body: 'Pin description', title: 'Pin' } as any,
+      target: { id: 't1', postId: 'p1', accountId: 'acc-1', platform: 'pinterest' } as any,
+      media: [{ filename: 'pin.png', contentType: 'image/png', data: new Uint8Array([1]), r2Url: null }],
+    };
+  }
+
+  it('maps Pinterest validation failures to non-retryable errors', async () => {
+    const a = new PinterestAdapter(envWithCreds());
+    mockFetch(async () => new Response(JSON.stringify({ code: 1, message: 'Invalid pin' }), { status: 400 }));
+    await expect(a.publish(publishFixture())).rejects.toMatchObject({ statusCode: 400, retryable: false });
+  });
+
+  it('maps Pinterest rate limits to RateLimitError', async () => {
+    const a = new PinterestAdapter(envWithCreds());
+    mockFetch(async () => new Response('{}', { status: 429, headers: { 'retry-after': '15' } }));
+    await expect(a.publish(publishFixture())).rejects.toMatchObject({
+      code: 'RATE_LIMIT',
+      retryable: true,
+      retryAfterSeconds: 15,
+    });
+  });
+
+  it('treats a successful pin response without an ID as uncertain', async () => {
+    const a = new PinterestAdapter(envWithCreds());
+    mockFetch(async () => new Response(JSON.stringify({ link: 'https://example.com' }), { status: 200 }));
+    await expect(a.publish(publishFixture())).rejects.toMatchObject({
+      name: 'UncertainPublishError',
+      code: 'PUBLISH_UNCERTAIN',
+    });
+  });
+
+  it('lists boards with Bearer auth and parses items', async () => {
+    const a = new PinterestAdapter(envWithCreds());
+    let auth = '';
+    mockFetch(async (_url, init) => {
+      auth = String((init?.headers as Record<string, string>)?.Authorization ?? '');
+      return new Response(JSON.stringify({ items: [{ id: 'b1', name: 'Board One' }] }), { status: 200 });
+    });
+    await expect(a.listBoards('token-1')).resolves.toEqual([{ id: 'b1', name: 'Board One' }]);
+    expect(auth).toBe('Bearer token-1');
+  });
+
+  it('requires a non-empty image for a pin', async () => {
+    const a = new PinterestAdapter(envWithCreds());
+    const fixture = publishFixture();
+    fixture.media = [{ filename: 'pin.png', contentType: 'image/png', data: new Uint8Array(), r2Url: null }];
+    await expect(a.publish(fixture)).rejects.toMatchObject({ code: 'NO_MEDIA', retryable: false });
   });
 });

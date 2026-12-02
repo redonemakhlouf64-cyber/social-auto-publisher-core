@@ -5,6 +5,7 @@
 
 import type { PublishResult, Platform } from '../types';
 import { decrypt } from '../crypto';
+import { sanitizeErrorText, sanitizeRawResponse } from '../security/redact';
 
 export class AdapterError extends Error {
   constructor(
@@ -41,6 +42,17 @@ export class RateLimitError extends AdapterError {
     this.retryAfterSeconds = retryAfterSeconds;
   }
   declare retryAfterSeconds?: number;
+}
+
+/**
+ * The platform may have accepted the request, but the adapter cannot prove it
+ * (e.g. a successful response had no ID). Never retry this automatically.
+ */
+export class UncertainPublishError extends AdapterError {
+  constructor(platform: Platform, code: string, message: string, raw?: unknown) {
+    super(platform, code, message, undefined, false, raw);
+    this.name = 'UncertainPublishError';
+  }
 }
 
 /**
@@ -88,8 +100,8 @@ export function failResult(
     platformPostId: null,
     platformUrl: null,
     errorCode: code,
-    errorMessage: err.message,
-    rawResponse: err instanceof AdapterError ? (err.raw ? JSON.stringify(err.raw) : null) : null,
+    errorMessage: sanitizeErrorText(err.message),
+    rawResponse: err instanceof AdapterError ? sanitizeRawResponse(err.raw) : null,
   };
 }
 

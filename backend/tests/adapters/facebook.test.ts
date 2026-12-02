@@ -100,4 +100,83 @@ describe('FacebookAdapter', () => {
     expect(sentBody).toContain('access_token=page-plaintext-token');
     expect(sentBody).not.toContain(ciphertext);
   });
+
+  function photoFixture() {
+    const account: any = {
+      id: 'acc-1', platform: 'facebook', platformAccountId: 'page-1',
+      accessTokenEncrypted: 'page-token', metadata: null,
+    };
+    const post: any = { id: 'p1', body: 'Photo caption', title: null };
+    const target: any = { id: 't1', postId: 'p1', accountId: 'acc-1', platform: 'facebook' };
+    const media = [{
+      filename: 'photo.jpg',
+      contentType: 'image/jpeg',
+      data: new Uint8Array([1]),
+      r2Url: 'https://media.example.test/photo.jpg',
+    }];
+    return { account, post, target, media };
+  }
+
+  it('never falls back to the feed when a photo request has an ambiguous response', async () => {
+    const a = new FacebookAdapter(envWithCreds());
+    const calls: string[] = [];
+    const fixture = photoFixture();
+    // A photo 2xx without an ID is not proof that no post was created.
+    mockFetch(async (url) => {
+      calls.push(url);
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+    await expect(a.publish(fixture)).rejects.toMatchObject({
+      name: 'UncertainPublishError',
+      code: 'PHOTO_UPLOAD_UNCERTAIN',
+    });
+    expect(calls.some((u) => u.includes('/photos'))).toBe(true);
+    expect(calls.some((u) => u.includes('/feed'))).toBe(false);
+  });
+
+  it('does not fall back to the feed after a definitive photo validation error', async () => {
+    const a = new FacebookAdapter(envWithCreds());
+    const calls: string[] = [];
+    mockFetch(async (url) => {
+      calls.push(url);
+      if (url.includes('/photos')) {
+        return new Response(JSON.stringify({ error: { message: 'Invalid image URL' } }), { status: 400 });
+      }
+      return new Response(JSON.stringify({ id: 'feed-1' }), { status: 200 });
+    });
+
+    await expect(a.publish(photoFixture())).rejects.toMatchObject({
+      code: 'API_ERROR',
+      statusCode: 400,
+      retryable: false,
+    });
+    expect(calls.some((u) => u.includes('/feed'))).toBe(false);
+  });
+
+  it('treats a network failure during photo upload as uncertain', async () => {
+    const a = new FacebookAdapter(envWithCreds());
+    mockFetch(async () => {
+      throw new TypeError('fetch failed');
+    });
+
+    await expect(a.publish(photoFixture())).rejects.toMatchObject({
+      name: 'UncertainPublishError',
+      code: 'PHOTO_UPLOAD_UNCERTAIN',
+    });
+  });
+
+  it('treats a 2xx feed response without an ID as uncertain', async () => {
+    const a = new FacebookAdapter(envWithCreds());
+    mockFetch(async () => new Response(JSON.stringify({}), { status: 200 }));
+    const account: any = {
+      id: 'acc-1', platform: 'facebook', platformAccountId: 'page-1',
+      accessTokenEncrypted: 'page-token', metadata: null,
+    };
+    const post: any = { id: 'p1', body: 'Hello', title: null };
+    const target: any = { id: 't1', postId: 'p1', accountId: 'acc-1', platform: 'facebook' };
+    await expect(a.publish({ account, post, target, media: [] })).rejects.toMatchObject({
+      name: 'UncertainPublishError',
+      code: 'PUBLISH_UNCERTAIN',
+    });
+  });
 });

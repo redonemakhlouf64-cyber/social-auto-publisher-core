@@ -12,12 +12,20 @@ import { calendarRoutes } from './calendar';
 import { queueRoutes } from './queue';
 import { analyticsRoutes } from './analytics';
 import { healthRoutes } from './health';
+import { mediaRoutes } from './media';
+import { publishRoutes } from './publish';
+import { integrationsRoutes } from './integrations';
+import { browserRoutes } from './browser';
 
 export function createV1Router(env: Env) {
   const r = new Router();
   r.use('/accounts', accountsRoutes(env));
   r.use('/auth', authRoutes(env));
   r.use('/posts', postsRoutes(env));
+  r.use('/publish', publishRoutes(env));
+  r.use('/media', mediaRoutes(env));
+  r.use('/integrations', integrationsRoutes(env));
+  r.use('/browser', browserRoutes(env));
   r.use('/ai', aiRoutes(env));
   r.use('/calendar', calendarRoutes(env));
   r.use('/queue', queueRoutes(env));

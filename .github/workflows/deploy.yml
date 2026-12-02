@@ -134,6 +134,9 @@ jobs:
           PINTEREST_APP_SECRET: ${{ secrets.PINTEREST_APP_SECRET }}
           DEFAULT_AI_PROVIDER: ${{ secrets.DEFAULT_AI_PROVIDER }}
           DEFAULT_AI_MODEL: ${{ secrets.DEFAULT_AI_MODEL }}
+          BROWSER_BRIDGE_ENABLED: ${{ secrets.BROWSER_BRIDGE_ENABLED }}
+          BROWSER_BRIDGE_URL: ${{ secrets.BROWSER_BRIDGE_URL }}
+          BROWSER_BRIDGE_SECRET: ${{ secrets.BROWSER_BRIDGE_SECRET }}
           APP_URL_SECRET: ${{ secrets.APP_URL }}
           DEPLOY_URL: ${{ steps.deploy.outputs.url }}
         run: |
@@ -163,6 +166,9 @@ jobs:
           put PINTEREST_APP_SECRET "${PINTEREST_APP_SECRET:-}"
           put DEFAULT_AI_PROVIDER "${DEFAULT_AI_PROVIDER:-}"
           put DEFAULT_AI_MODEL "${DEFAULT_AI_MODEL:-}"
+          put BROWSER_BRIDGE_ENABLED "${BROWSER_BRIDGE_ENABLED:-}"
+          put BROWSER_BRIDGE_URL "${BROWSER_BRIDGE_URL:-}"
+          put BROWSER_BRIDGE_SECRET "${BROWSER_BRIDGE_SECRET:-}"
 
       - name: Smoke test deployed API
         if: steps.deploy.outputs.url != ''

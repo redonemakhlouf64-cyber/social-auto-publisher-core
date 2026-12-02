@@ -10,31 +10,16 @@
 
 import type { Env } from '../types';
 import { Database } from '../db';
+import { sha256Hex } from '../crypto';
 import { writeAuditLogSafe } from '../services/audit';
-
-const RATE_LIMIT_WINDOW_MS = 60_000;
-const RATE_LIMIT_MAX = 120; // requests per window per identifier
-
-type RateEntry = { count: number; resetAt: number };
-const rateLimits = new Map<string, RateEntry>();
-
-export function rateLimitKey(ip: string, apiKey?: string): string {
-  return apiKey ? `key:${apiKey}` : `ip:${ip}`;
-}
-
-export function checkRateLimit(identifier: string): { allowed: boolean; retryAfter?: number } {
-  const now = Date.now();
-  const entry = rateLimits.get(identifier);
-  if (!entry || now > entry.resetAt) {
-    rateLimits.set(identifier, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
-    return { allowed: true };
-  }
-  entry.count++;
-  if (entry.count > RATE_LIMIT_MAX) {
-    return { allowed: false, retryAfter: Math.ceil((entry.resetAt - now) / 1000) };
-  }
-  return { allowed: true };
-}
+import {
+  authenticatedPolicy,
+  consumeRateLimit,
+  publicCallbackPolicy,
+  rateLimitHeaders,
+  unauthenticatedPolicy,
+  type RateLimitResult,
+} from '../services/rateLimit';
 
 export class ApiError extends Error {
   constructor(
@@ -173,39 +158,101 @@ export async function parseBody<T>(req: Request): Promise<T> {
   }
 }
 
+function clientIp(req: Request): string {
+  // Cloudflare sets this header at the edge. Trust X-Forwarded-For only when the
+  // request is not behind Cloudflare (local/miniflare development).
+  const cf = req.headers.get('cf-connecting-ip');
+  if (cf) return cf.trim();
+  const forwarded = req.headers.get('x-forwarded-for');
+  return forwarded?.split(',')[0]?.trim() || 'unknown';
+}
+
+function withResponseHeaders(res: Response, headers: Record<string, string>): Response {
+  const h = new Headers(res.headers);
+  for (const [k, v] of Object.entries(headers)) h.set(k, v);
+  return new Response(res.body, { status: res.status, headers: h });
+}
+
+function rateLimited(result: RateLimitResult): Response {
+  return json(
+    { error: { code: 'RATE_LIMITED', message: 'Too many requests.' } },
+    429,
+    {
+      'Retry-After': String(result.retryAfter || 60),
+      ...rateLimitHeaders(result),
+      ...corsHeaders(),
+    },
+  );
+}
+
+/** IP-only limiter for public endpoints such as OAuth callbacks. */
+export async function withPublicRateLimit(
+  env: Env,
+  req: Request,
+  handler: () => Promise<Response>,
+): Promise<Response> {
+  const ip = clientIp(req);
+  const db = new Database(env.DB);
+  const p = publicCallbackPolicy();
+  const limit = await consumeRateLimit(db, `ip:${ip}:${p.name}`, p);
+  if (!limit.allowed) return rateLimited(limit);
+  const headers = { ...rateLimitHeaders(limit), ...corsHeaders() };
+  try {
+    return withResponseHeaders(await handler(), headers);
+  } catch (err) {
+    return withResponseHeaders(errorResponse(err), headers);
+  }
+}
+
 export async function withAuthAndRateLimit(
   env: Env,
   req: Request,
   handler: (req: Request, ctx: { userId: string; db: Database }) => Promise<Response>,
 ): Promise<Response> {
-  const ip = req.headers.get('x-forwarded-for') || 'unknown';
-  const auth = req.headers.get('authorization');
-  const apiKey = auth?.startsWith('Bearer ') ? auth.slice(7) : undefined;
-  const rl = checkRateLimit(rateLimitKey(ip, apiKey));
-  if (!rl.allowed) {
-    return json(
-      { error: { code: 'RATE_LIMITED', message: 'Too many requests.' } },
-      429,
-      { 'Retry-After': String(rl.retryAfter ?? 60), ...corsHeaders() },
-    );
-  }
+  const ip = clientIp(req);
+  const db = new Database(env.DB);
+
+  // First bucket is always IP-based and runs before any bearer token is parsed.
+  // Rotating invalid tokens therefore cannot create fresh buckets.
+  const ipPolicy = unauthenticatedPolicy();
+  const ipLimit = await consumeRateLimit(db, `ip:${ip}:${ipPolicy.name}`, ipPolicy);
+  if (!ipLimit.allowed) return rateLimited(ipLimit);
 
   let ctx: { userId: string; db: Database };
   try {
     const authCtx = await authenticate(env, req.headers);
-    ctx = { userId: authCtx.userId, db: new Database(env.DB) };
+    ctx = { userId: authCtx.userId, db };
   } catch (err) {
-    return errorResponse(err);
+    return withResponseHeaders(errorResponse(err), {
+      ...rateLimitHeaders(ipLimit),
+      ...corsHeaders(),
+    });
   }
+
+  // Only after successful authentication do we apply a token-bound bucket.
+  // Store a digest, never the raw API key.
+  const rawToken = (req.headers.get('authorization') ?? '').slice('Bearer '.length);
+  const tokenDigest = await sha256Hex(rawToken);
+  const authPolicy = authenticatedPolicy(req.method, new URL(req.url).pathname);
+  const authLimit = await consumeRateLimit(db, `key:${tokenDigest}:${authPolicy.name}`, authPolicy);
+  if (!authLimit.allowed) return rateLimited(authLimit);
+
+  const responseHeaders = { ...rateLimitHeaders(authLimit), ...corsHeaders() };
 
   try {
     const res = await handler(req, ctx);
-    // Add CORS
-    const h = new Headers(res.headers);
-    for (const [k, v] of Object.entries(corsHeaders())) h.set(k, v);
-    return new Response(res.body, { status: res.status, headers: h });
+    return withResponseHeaders(res, responseHeaders);
   } catch (err) {
-    await writeAuditLogSafe(ctx.db, ctx.userId, 'api.error', undefined, undefined, { error: err instanceof Error ? err.message : String(err) }, ip, req.headers.get('user-agent'));
-    return errorResponse(err);
+    await writeAuditLogSafe(
+      ctx.db,
+      ctx.userId,
+      'api.error',
+      undefined,
+      undefined,
+      { error: err instanceof Error ? err.message : String(err) },
+      ip,
+      req.headers.get('user-agent'),
+    );
+    return withResponseHeaders(errorResponse(err), responseHeaders);
   }
 }

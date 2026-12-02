@@ -26,6 +26,7 @@ import {
   AdapterError,
   NotConfiguredError,
   CredentialsError,
+  UncertainPublishError,
   okResult,
   platformFetch,
   decryptStoredToken,
@@ -96,13 +97,14 @@ export class PinterestAdapter implements SocialAdapter {
     const redirectUri = `${appUrl}/api/v1/auth/pinterest/callback`;
     const res = await platformFetch('pinterest', `${API_BASE}/oauth/token`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Authorization: basicAuth(this.env.PINTEREST_APP_ID!, this.env.PINTEREST_APP_SECRET!),
+      },
       body: new URLSearchParams({
         grant_type: 'authorization_code',
         code,
         redirect_uri: redirectUri,
-        client_id: this.env.PINTEREST_APP_ID!,
-        client_secret: this.env.PINTEREST_APP_SECRET!,
       }),
     });
     const data = (await res.json().catch(() => ({}))) as {
@@ -114,24 +116,25 @@ export class PinterestAdapter implements SocialAdapter {
       error_description?: string;
     };
     if (data.error) {
-      throw new CredentialsError('pinterest', data.error_description ?? data.error, true);
+      throw new CredentialsError('pinterest', data.error_description ?? data.error);
     }
     if (!data.access_token) {
       throw new CredentialsError('pinterest', 'No access token returned by Pinterest.');
     }
 
     // Fetch the authenticated user's account to get a stable account id.
-    const acctRes = await platformFetch(
-      'pinterest',
-      `${API_BASE}/user_account?access_token=${encodeURIComponent(data.access_token)}`,
-    );
-    const acctData = (await acctRes.json().catch(() => ({}))) as {
-      data?: Array<{ id?: string; profile_image?: string; username?: string }>;
+    // GET /v5/user_account returns one flat Account object.
+    const acctRes = await platformFetch('pinterest', `${API_BASE}/user_account`, {
+      headers: { Authorization: `Bearer ${data.access_token}` },
+    });
+    const account = (await acctRes.json().catch(() => ({}))) as {
+      id?: string;
+      profile_image?: string;
+      username?: string;
       error?: unknown;
     };
-    const account = acctData.data?.[0];
-    if (acctData.error || !account) {
-      throw new CredentialsError('pinterest', 'Failed to identify Pinterest account.', true);
+    if (account.error || !account.id) {
+      throw new CredentialsError('pinterest', 'Failed to identify Pinterest account.');
     }
 
     return {
@@ -139,7 +142,7 @@ export class PinterestAdapter implements SocialAdapter {
       refreshToken: data.refresh_token ?? null,
       expiresInSeconds: data.expires_in ?? null,
       scope: data.scope ?? SCOPES,
-      platformAccountId: account.id ?? 'me',
+      platformAccountId: account.id,
       platformAccountName: account.username ?? null,
       metadata: { username: account.username, profileImage: account.profile_image },
     };
@@ -153,12 +156,13 @@ export class PinterestAdapter implements SocialAdapter {
     const refreshToken = await decryptStoredToken('pinterest', this.env, account.refreshTokenEncrypted);
     const res = await platformFetch('pinterest', `${API_BASE}/oauth/token`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Authorization: basicAuth(this.env.PINTEREST_APP_ID!, this.env.PINTEREST_APP_SECRET!),
+      },
       body: new URLSearchParams({
         grant_type: 'refresh_token',
         refresh_token: refreshToken,
-        client_id: this.env.PINTEREST_APP_ID!,
-        client_secret: this.env.PINTEREST_APP_SECRET!,
       }),
     });
     const data = (await res.json().catch(() => ({}))) as {
@@ -170,10 +174,10 @@ export class PinterestAdapter implements SocialAdapter {
       error_description?: string;
     };
     if (data.error) {
-      throw new CredentialsError('pinterest', data.error_description ?? data.error, true);
+      throw new CredentialsError('pinterest', data.error_description ?? data.error);
     }
     if (!data.access_token) {
-      throw new CredentialsError('pinterest', 'Pinterest did not return a refreshed access token.', true);
+      throw new CredentialsError('pinterest', 'Pinterest did not return a refreshed access token.');
     }
     let metadata: Record<string, unknown> | null = null;
     if (account.metadata) {
@@ -195,7 +199,8 @@ export class PinterestAdapter implements SocialAdapter {
     const accessToken = await decryptStoredToken('pinterest', this.env, input.account.accessTokenEncrypted);
     if (!accessToken) throw new CredentialsError('pinterest', 'No access token.');
 
-    const boardId = this.resolveBoardId(input.account);
+    const override = input.post.platformOverrides?.pinterest;
+    const boardId = override?.boardId ?? this.resolveBoardId(input.account);
     if (!boardId) {
       throw new CredentialsError(
         'pinterest',
@@ -205,7 +210,7 @@ export class PinterestAdapter implements SocialAdapter {
 
     const media = input.media?.[0];
     let mediaSource: Record<string, unknown>;
-    if (media?.data) {
+    if (media?.data && media.data.byteLength > 0) {
       mediaSource = { media_type: 'image_base64', content: btoaFromBytes(media.data) };
     } else if (media?.r2Url) {
       mediaSource = { media_type: 'image_url', url: media.r2Url };
@@ -216,9 +221,9 @@ export class PinterestAdapter implements SocialAdapter {
     const body: Record<string, unknown> = {
       board_id: boardId,
       media_source: mediaSource,
-      title: input.post.title ?? input.post.body.slice(0, 100),
-      description: input.post.body,
-      link: this.extractLink(input.post.title) ?? undefined,
+      title: override?.title ?? input.post.title ?? (override?.text ?? input.post.body).slice(0, 100),
+      description: override?.description ?? override?.text ?? input.post.body,
+      link: override?.link ?? this.extractLink(input.post.title) ?? undefined,
     };
     // Remove undefined values
     Object.keys(body).forEach((k) => body[k] === undefined && delete body[k]);
@@ -231,16 +236,27 @@ export class PinterestAdapter implements SocialAdapter {
       },
       body: JSON.stringify(body),
     });
+    // POST /v5/pins returns one flat Pin object.
     const data = (await res.json().catch(() => ({}))) as {
-      data?: { id?: string; link?: string };
+      id?: string;
+      link?: string;
       error?: unknown;
     };
-    if (data.error || !data.data) {
-      throw new AdapterError('pinterest', 'PUBLISH_ERROR', JSON.stringify(data.error ?? data), res.status, false, data.error);
+    if (data.error) {
+      throw new AdapterError('pinterest', 'PUBLISH_ERROR', JSON.stringify(data.error), res.status, false, data.error);
+    }
+    if (!data.id) {
+      // A 2xx with no ID is not proof that no Pin was created.
+      throw new UncertainPublishError(
+        'pinterest',
+        'PUBLISH_UNCERTAIN',
+        'Pinterest returned a successful response without a Pin ID.',
+        data,
+      );
     }
     return okResult('pinterest', {
-      platformPostId: data.data.id ?? null,
-      platformUrl: data.data.link ?? null,
+      platformPostId: data.id,
+      platformUrl: `https://www.pinterest.com/pin/${data.id}/`,
       rawResponse: data,
     });
   }
@@ -248,11 +264,11 @@ export class PinterestAdapter implements SocialAdapter {
   async validateCredentials(account: SocialAccount): Promise<{ valid: boolean; reason?: string }> {
     try {
       const token = await decryptStoredToken('pinterest', this.env, account.accessTokenEncrypted);
-      const res = await platformFetch(
-        'pinterest',
-        `${API_BASE}/user_account?access_token=${encodeURIComponent(token)}`,
-      );
-      return { valid: res.ok, reason: res.ok ? undefined : `HTTP ${res.status}` };
+      const res = await platformFetch('pinterest', `${API_BASE}/user_account`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = (await res.json().catch(() => ({}))) as { id?: string };
+      return { valid: Boolean(data.id), reason: data.id ? undefined : 'Pinterest account ID missing.' };
     } catch (err) {
       return { valid: false, reason: err instanceof Error ? err.message : String(err) };
     }
@@ -260,15 +276,16 @@ export class PinterestAdapter implements SocialAdapter {
 
   /** List boards for the connected account (used by the dashboard to select a board). */
   async listBoards(accessToken: string): Promise<Array<{ id: string; name: string }>> {
-    const res = await platformFetch(
-      'pinterest',
-      `${API_BASE}/boards?access_token=${encodeURIComponent(accessToken)}&page_size=25`,
-    );
+    const res = await platformFetch('pinterest', `${API_BASE}/boards?page_size=25`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
     const data = (await res.json().catch(() => ({}))) as {
       items?: Array<{ id: string; name: string }>;
       error?: unknown;
     };
-    if (data.error) return [];
+    if (data.error) {
+      throw new CredentialsError('pinterest', 'Pinterest rejected the board listing request.');
+    }
     return (data.items ?? []).map((b) => ({ id: b.id, name: b.name }));
   }
 
@@ -296,4 +313,8 @@ function btoaFromBytes(bytes: Uint8Array): string {
   let binary = '';
   for (const b of bytes) binary += String.fromCharCode(b);
   return btoa(binary);
+}
+
+function basicAuth(clientId: string, clientSecret: string): string {
+  return `Basic ${btoa(`${clientId}:${clientSecret}`)}`;
 }

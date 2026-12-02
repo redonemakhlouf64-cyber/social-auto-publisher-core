@@ -16,6 +16,7 @@ import type {
   SocialAccount,
 } from '../types';
 import { Scheduler } from './scheduler';
+import { sanitizeErrorText } from '../security/redact';
 
 export class QueueProcessor {
   constructor(
@@ -40,7 +41,7 @@ export class QueueProcessor {
         await msg.ack();
       } catch (err) {
         // Do not ack so the message can be retried / sent to DLQ by the queue.
-        console.error(`Queue processing failed for message ${msg.id}:`, err);
+        console.error(`Queue processing failed for message ${msg.id}:`, sanitizeErrorText(err));
       }
     }
   }
@@ -86,9 +87,16 @@ export class QueueProcessor {
     const out: MediaForPublish[] = [];
     for (const mediaId of post.mediaIds) {
       const media = await this.db.getMediaById(mediaId);
-      if (!media) continue;
+      if (!media) {
+        // Fail closed: publishing without an explicitly attached media object
+        // could publish the wrong content or silently drop requested media.
+        throw new Error(`Attached media ${mediaId} no longer exists.`);
+      }
+      if (media.userId !== post.userId) {
+        throw new Error(`Attached media ${mediaId} does not belong to this post owner.`);
+      }
       const obj = await this.r2.get(media.r2Key);
-      if (!obj) continue;
+      if (!obj) throw new Error(`Attached media ${mediaId} is missing from storage.`);
       const body = await obj.arrayBuffer();
       out.push({
         filename: media.filename,

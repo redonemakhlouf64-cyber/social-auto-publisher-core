@@ -23,6 +23,7 @@ import {
   NotConfiguredError,
   CredentialsError,
   RateLimitError,
+  UncertainPublishError,
   okResult,
   platformFetch,
   decryptStoredToken,
@@ -30,7 +31,7 @@ import {
 import { Database } from '../db';
 import { encrypt, decrypt } from '../crypto';
 
-const API_BASE = 'https://api.twitter.com';
+const API_BASE = 'https://api.x.com';
 const UPLOAD_BASE = 'https://upload.twitter.com';
 const API_VERSION = '2';
 
@@ -139,6 +140,27 @@ function oauth1Client(
           'Content-Type': 'application/x-www-form-urlencoded',
         },
         body: form,
+      });
+    },
+    async postJson(url: string, body: Record<string, unknown>): Promise<Response> {
+      const oauthParams: Record<string, string> = {
+        oauth_consumer_key: consumerKey,
+        oauth_nonce: crypto.randomUUID().replace(/-/g, ''),
+        oauth_signature_method: 'HMAC-SHA1',
+        oauth_timestamp: String(Math.floor(Date.now() / 1000)),
+        oauth_version: '1.0',
+      };
+      if (token) oauthParams.oauth_token = token;
+      // OAuth 1.0a signs query/form parameters. A JSON body is not part of the
+      // signature base string, so only the OAuth parameters are included here.
+      const sig = await oauth1Signature('POST', url, oauthParams, consumerSecret, tokenSecret ?? '');
+      return platformFetch('x', url, {
+        method: 'POST',
+        headers: {
+          Authorization: oauth1Header(oauthParams, sig),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
       });
     },
     async postMultipart(url: string, fields: Record<string, string>, file?: { name: string; data: Uint8Array; type: string }): Promise<Response> {
@@ -320,21 +342,28 @@ export class XAdapter implements SocialAdapter {
       }
     }
 
-    const body: Record<string, unknown> = { text: input.post.body };
+    const override = input.post.platformOverrides?.x;
+    const text = override?.text ?? input.post.body;
+    const body: Record<string, unknown> = { text };
     if (mediaIds.length) body.media = { media_ids: mediaIds };
 
-    const res = await client.postForm(`${API_BASE}/${API_VERSION}/tweets.json`, {
-      ...(body.text ? { text: body.text as string } : {}),
-      ...(mediaIds.length ? { media_ids: mediaIds.join(',') } : {}),
-    });
+    const res = await client.postJson(`${API_BASE}/${API_VERSION}/tweets`, body);
 
     const data = (await res.json().catch(() => ({}))) as { data?: { id?: string; text?: string }; errors?: unknown };
     if (data.errors) {
       throw new AdapterError('x', 'PUBLISH_ERROR', JSON.stringify(data.errors), res.status, false, data.errors);
     }
+    if (!data.data?.id) {
+      throw new UncertainPublishError(
+        'x',
+        'PUBLISH_UNCERTAIN',
+        'X returned a successful response without a post ID.',
+        data,
+      );
+    }
     return okResult('x', {
-      platformPostId: data.data?.id ?? null,
-      platformUrl: `https://x.com/i/status/${data.data?.id ?? ''}`,
+      platformPostId: data.data.id,
+      platformUrl: `https://x.com/i/status/${data.data.id}`,
       rawResponse: data,
     });
   }

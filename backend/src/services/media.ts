@@ -21,12 +21,13 @@ export class MediaService {
   }): Promise<Media> {
     this.validate(input.filename, input.contentType, input.data.byteLength);
 
-    const key = `media/${this.userId}/${crypto.randomUUID()}/${input.filename}`;
+    const safeName = input.filename.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 120) || 'upload';
+    const key = `media/${this.userId}/${crypto.randomUUID()}/${safeName}`;
     await this.r2.put(key, input.data, {
       httpMetadata: { contentType: input.contentType },
     });
 
-    const r2Url = `${this.publicUrl}/${key}`;
+    const r2Url = `${this.publicUrl.replace(/\/$/, '')}/media/${key}`;
     const id = await this.db.createMedia({
       userId: this.userId,
       filename: input.filename,

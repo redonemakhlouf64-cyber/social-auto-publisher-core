@@ -127,16 +127,18 @@ export class FakeD1Database {
     const m = sql.match(/UPDATE\s+(\w+)\s+SET/i);
     const table = m ? m[1] : '';
     const rows = this.allRows(table);
-    const setsM = sql.match(/SET\s+(.+?)\s+WHERE/i);
+    const setsM = sql.match(/SET\s+([\s\S]+?)\s+WHERE/i);
     const whereM = sql.match(/WHERE\s+(\w+)\s*=\s*\?(\d+)/i);
     let changes = 0;
     if (setsM && whereM) {
       const sets = setsM[1].split(',').map((s) => s.trim()).map((s) => {
-        const eq = s.match(/(\w+)\s*=\s*(\?(\d+)|'([^']*)')/);
+        const eq = s.match(/(\w+)\s*=\s*(\?(\d+)|'([^']*)'|(-?\d+(?:\.\d+)?)|NULL\b)/i);
         if (!eq) return null;
         if (eq[2] && eq[2].startsWith('?')) {
           return { col: eq[1], idx: parseInt(eq[3], 10) - 1 };
         }
+        if (eq[5] !== undefined) return { col: eq[1], val: Number(eq[5]) };
+        if (/^NULL$/i.test(eq[2])) return { col: eq[1], val: null };
         return { col: eq[1], val: eq[4] };
       }).filter(Boolean);
       const wCol = whereM[1];
@@ -147,7 +149,11 @@ export class FakeD1Database {
       const statusInMatch = sql.match(/status\s+IN\s*\(([^)]+)\)/i);
       const allowedStatuses = statusInMatch
         ? statusInMatch[1].split(',').map((s) => s.trim().replace(/^'|'$/g, ''))
-          : null;
+        : null;
+      // The lock query's stale-processing branch is an OR, not a status list.
+      if (allowedStatuses && /status\s*=\s*'processing'/i.test(sql)) {
+        allowedStatuses.push('processing');
+      }
 
       for (const row of rows) {
         if (row[wCol] !== wVal) continue;

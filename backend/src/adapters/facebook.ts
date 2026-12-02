@@ -28,6 +28,7 @@ import {
   NotConfiguredError,
   CredentialsError,
   RateLimitError,
+  UncertainPublishError,
   okResult,
   platformFetch,
   decryptStoredToken,
@@ -169,18 +170,22 @@ export class FacebookAdapter implements SocialAdapter {
     const pageAccessToken = await this.resolvePageAccessToken(input.account);
     const pageId = input.account.platformAccountId;
 
-    const body: string = input.post.body;
-    const link = this.extractLink(input.post.title);
+    const override = input.post.platformOverrides?.facebook;
+    const body: string = override?.text ?? input.post.body;
+    const link = override?.link ?? this.extractLink(input.post.title);
 
-    let mediaId: string | null = null;
     if (input.media && input.media.length > 0) {
-      // Publish a photo post. Use the public R2 URL so Facebook fetches it.
-      const m = input.media[0];
-      mediaId = await uploadPhotoByUrl(pageId, pageAccessToken, m, body);
-    }
-
-    if (mediaId) {
-      // Photo already posted with caption; done.
+      // A photo post already includes the caption. Never fall through to the
+      // feed after this request: a 2xx with no ID is ambiguous, not proof that
+      // the photo was not created.
+      const mediaId = await uploadPhotoByUrl(pageId, pageAccessToken, input.media[0], body);
+      if (!mediaId) {
+        throw new UncertainPublishError(
+          'facebook',
+          'PHOTO_UPLOAD_UNCERTAIN',
+          'Facebook accepted the photo request but returned no post ID.',
+        );
+      }
       return okResult('facebook', {
         platformPostId: mediaId,
         platformUrl: `https://www.facebook.com/${pageId}/posts/${mediaId}`,
@@ -209,9 +214,17 @@ export class FacebookAdapter implements SocialAdapter {
     if (data.error) {
       throw new AdapterError('facebook', 'PUBLISH_ERROR', JSON.stringify(data.error), res.status, false, data.error);
     }
+    if (!data.id) {
+      throw new UncertainPublishError(
+        'facebook',
+        'PUBLISH_UNCERTAIN',
+        'Facebook returned a successful feed response without a post ID.',
+        data,
+      );
+    }
     return okResult('facebook', {
-      platformPostId: data.id ?? null,
-      platformUrl: data.id ? `https://www.facebook.com/${pageId}/posts/${data.id}` : null,
+      platformPostId: data.id,
+      platformUrl: `https://www.facebook.com/${pageId}/posts/${data.id}`,
       rawResponse: data,
     });
   }
@@ -282,7 +295,15 @@ async function uploadPhotoByUrl(
     }
     return data.id ?? null;
   } catch (err) {
+    // Rate limits and definitive HTTP failures are safe to classify. Anything
+    // else (network/timeout/unknown) may have created the photo, so it must be
+    // surfaced as uncertain rather than retried as if nothing was created.
     if (err instanceof RateLimitError) throw err;
-    throw new AdapterError('facebook', 'PHOTO_UPLOAD_ERROR', err instanceof Error ? err.message : String(err), undefined, true);
+    if (err instanceof AdapterError && err.statusCode !== undefined) throw err;
+    throw new UncertainPublishError(
+      'facebook',
+      'PHOTO_UPLOAD_UNCERTAIN',
+      err instanceof Error ? err.message : String(err),
+    );
   }
 }

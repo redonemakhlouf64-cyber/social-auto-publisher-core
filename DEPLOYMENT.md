@@ -3,9 +3,10 @@
 This document covers everything needed to take `social-auto-publisher-core`
 from the verified CI state to a live Cloudflare deployment.
 
-> **Current state (deployed):**
-> - **Live URL:** https://social-auto-publisher-core.makhloufmohssine43.workers.dev
-> - CI is green; 63 backend tests pass.
+> **Current state:**
+> - **Live URL (main baseline):** https://social-auto-publisher-core.makhloufmohssine43.workers.dev
+> - The unified publishing work is on `integration/research-and-secure-browser-bridge` and is **not deployed**.
+> - CI baseline is green; local branch checks: 71 backend tests, 11 frontend tests, 6 bridge tests.
 > - `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are configured and have
 >   the write permissions needed for Workers, D1, R2 and Queues. The
 >   diagnostics workflow passed Worker upload/delete and R2 object probes.
@@ -99,6 +100,9 @@ configured" error; it never fakes generation.
 |---|---|
 | `APP_URL` | Override the auto-detected `workers.dev` URL (e.g. a custom domain). No trailing slash. |
 | `CRON_SECRET` | Optional shared secret for cron-related tooling |
+| `BROWSER_BRIDGE_ENABLED` | `true` only when the separate bridge is deployed and reachable |
+| `BROWSER_BRIDGE_URL` | Private bridge URL (never public) |
+| `BROWSER_BRIDGE_SECRET` | Shared HMAC secret; same value in the bridge process, at least 32 chars |
 
 The deploy workflow reads these GitHub Secrets and pushes them to the Worker
 after each deploy. Values are never printed.
@@ -115,7 +119,7 @@ The workflow:
 
 1. Verifies credentials, then verifies D1 / R2 / Queues / Workers scopes.
 2. Runs backend and frontend checks and builds the dashboard.
-3. Applies pending D1 migrations (idempotent; `0001` is already recorded).
+3. Applies pending D1 migrations (idempotent). Migration `0002_unified_publishing.sql` adds overrides, attempt history, idempotency keys, uncertain state, and browser metadata tables.
 4. Deploys the Worker and assets and captures the `workers.dev` URL.
 5. Syncs Worker runtime secrets from GitHub Secrets.
 6. Sets `APP_URL` to the deployed URL unless an `APP_URL` secret is set.
@@ -129,13 +133,16 @@ Advanced inputs (only when managing infrastructure out-of-band):
 ## 5. D1 migrations
 
 The remote database already has `0001_initial.sql` applied and recorded in
-`d1_migrations`. The deploy workflow still runs:
+`d1_migrations`. Migration `0002_unified_publishing.sql` is additive and must be
+applied before deploying this branch. The workflow runs:
 
 ```bash
 wrangler d1 migrations apply social-auto-publisher-core --remote --config ./wrangler.toml
 ```
 
-This is idempotent and only applies pending files. Inspect status with:
+This is idempotent and only applies pending files. Existing posts, accounts,
+jobs, and tokens are preserved; the migration only adds columns/tables. Inspect
+status with:
 
 ```bash
 wrangler d1 migrations list social-auto-publisher-core --remote --config ./wrangler.toml
@@ -177,6 +184,9 @@ curl -fsS "$BASE/api/v1/health"
 curl -fsS -H "Authorization: Bearer $SAP_API_KEY" "$BASE/api/v1/accounts"
 curl -fsS -H "Authorization: Bearer $SAP_API_KEY" "$BASE/api/v1/queue"
 curl -fsS -H "Authorization: Bearer $SAP_API_KEY" "$BASE/api/v1/analytics"
+curl -fsS -H "Authorization: Bearer $SAP_API_KEY" "$BASE/api/v1/integrations"
+curl -fsS -H "Authorization: Bearer $SAP_API_KEY" "$BASE/api/v1/posts/deliveries/recent?limit=5"
+curl -fsS -H "Authorization: Bearer $SAP_API_KEY" "$BASE/api/v1/browser/status"
 ```
 
 Then verify manually:
@@ -213,9 +223,11 @@ Worker upload/delete permission; the probe Worker is deleted in the same run.
 
 - [x] Deploy the Worker and dashboard; health check and authenticated endpoints pass.
 - [x] Apply D1 migrations; verify R2, queue producer/consumer and cron.
+- [ ] Review/merge the implementation PR and run **Deploy to Cloudflare** to apply `0002`.
 - [ ] Add OAuth credentials for the platforms you will use and register the callbacks listed below.
 - [ ] Add at least one AI provider key.
-- [ ] Connect accounts and run a controlled publish test (only after OAuth credentials are configured).
+- [ ] Connect accounts, select a Pinterest board, and run a controlled publish test (only after OAuth credentials are configured and you explicitly authorize publishing).
+- [ ] Optionally deploy the browser bridge on a private host and enable it; it is disabled by default. See `docs/BROWSER_BRIDGE.md`.
 - [ ] Meta/Pinterest app review if publishing to accounts you do not own.
 
 Exact callbacks:
