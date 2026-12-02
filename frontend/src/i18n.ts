@@ -8,7 +8,11 @@ const dict: Record<Locale, Record<string, string>> = {
   en: {
     appName: 'Social Auto Publisher',
     overview: 'Overview',
+    composer: 'Composer',
     contentStudio: 'Content Studio',
+    deliveryMonitor: 'Delivery Monitor',
+    browserBridge: 'Browser Bridge',
+    apiDocs: 'API Docs',
     calendar: 'Publishing Calendar',
     accounts: 'Social Accounts',
     queue: 'Publishing Queue',

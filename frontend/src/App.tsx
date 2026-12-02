@@ -10,8 +10,12 @@ import Queue from './components/Queue';
 import Analytics from './components/Analytics';
 import Settings from './components/Settings';
 import ApiKeyGate from './components/ApiKeyGate';
+import Composer from './components/Composer';
+import DeliveryMonitor from './components/DeliveryMonitor';
+import BrowserBridge from './components/BrowserBridge';
+import ApiDocs from './components/ApiDocs';
 
-type View = 'overview' | 'studio' | 'calendar' | 'accounts' | 'queue' | 'analytics' | 'settings';
+type View = 'overview' | 'composer' | 'studio' | 'calendar' | 'accounts' | 'deliveries' | 'queue' | 'browser' | 'analytics' | 'api' | 'settings';
 
 export default function App() {
   const [view, setView] = useState<View>('overview');
@@ -46,10 +50,14 @@ export default function App() {
         ) : (
           <>
             {view === 'overview' && <Overview locale={locale} />}
+            {view === 'composer' && <Composer locale={locale} />}
             {view === 'studio' && <ContentStudio locale={locale} />}
             {view === 'calendar' && <Calendar locale={locale} />}
             {view === 'accounts' && <Accounts locale={locale} />}
+            {view === 'deliveries' && <DeliveryMonitor locale={locale} />}
             {view === 'queue' && <Queue locale={locale} />}
+            {view === 'browser' && <BrowserBridge locale={locale} />}
+            {view === 'api' && <ApiDocs locale={locale} />}
             {view === 'analytics' && <Analytics locale={locale} />}
             {view === 'settings' && <Settings locale={locale} onApiKeyChange={setApiKeySet} />}
           </>

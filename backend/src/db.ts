@@ -16,6 +16,9 @@ import type {
   ApiKey,
   Platform,
   PostStatus,
+  DeliveryAttempt,
+  BrowserProfile,
+  BrowserJob,
 } from './types';
 
 type RawRow = Record<string, unknown>;
@@ -45,6 +48,13 @@ function mapRow<T>(row: RawRow): T {
       }
     } else if (out.mediaIds == null) {
       out.mediaIds = [];
+    }
+  }
+  if ('platformOverrides' in out && typeof out.platformOverrides === 'string') {
+    try {
+      out.platformOverrides = JSON.parse(out.platformOverrides);
+    } catch {
+      out.platformOverrides = {};
     }
   }
   return out as T;
@@ -235,8 +245,8 @@ export class Database {
       `INSERT INTO posts
        (id, user_id, title, body, status, scheduled_at, published_at, timezone,
         language, brand_voice, media_ids, ai_generated, ai_prompt, idempotency_key,
-        created_at, updated_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, datetime('now'), datetime('now'))`,
+        platform_overrides, created_at, updated_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, datetime('now'), datetime('now'))`,
       [
         id,
         post.userId,
@@ -252,9 +262,17 @@ export class Database {
         post.aiGenerated ? 1 : 0,
         post.aiPrompt ?? null,
         post.idempotencyKey,
+        post.platformOverrides ? JSON.stringify(post.platformOverrides) : null,
       ],
     );
     return id;
+  }
+
+  async getPostByIdempotencyKey(userId: string, idempotencyKey: string): Promise<Post | null> {
+    return this.queryFirst<Post>(
+      'SELECT * FROM posts WHERE user_id = ?1 AND idempotency_key = ?2',
+      [userId, idempotencyKey],
+    );
   }
 
   async getPost(id: string): Promise<Post | null> {
@@ -292,7 +310,7 @@ export class Database {
     updates: Partial<
       Pick<
         Post,
-        'title' | 'body' | 'status' | 'scheduledAt' | 'publishedAt' | 'timezone' | 'language' | 'brandVoice' | 'mediaIds' | 'aiGenerated' | 'aiPrompt' | 'idempotencyKey'
+        'title' | 'body' | 'status' | 'scheduledAt' | 'publishedAt' | 'timezone' | 'language' | 'brandVoice' | 'mediaIds' | 'aiGenerated' | 'aiPrompt' | 'idempotencyKey' | 'platformOverrides'
       >
     >,
   ): Promise<void> {
@@ -318,6 +336,7 @@ export class Database {
     add('ai_generated', updates.aiGenerated !== undefined ? (updates.aiGenerated ? 1 : 0) : undefined);
     add('ai_prompt', updates.aiPrompt);
     add('idempotency_key', updates.idempotencyKey);
+    add('platform_overrides', updates.platformOverrides !== undefined ? (updates.platformOverrides ? JSON.stringify(updates.platformOverrides) : null) : undefined);
     sets.push(`updated_at = datetime('now')`);
     params.push(id);
     await this.query(`UPDATE posts SET ${sets.join(', ')} WHERE id = ?${i}`, params);
@@ -337,8 +356,8 @@ export class Database {
       `INSERT INTO post_platform_targets
        (id, post_id, account_id, platform, status, platform_post_id, platform_url,
         error_code, error_message, scheduled_at, published_at, retry_count, max_retries,
-        last_attempt_at, created_at, updated_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, datetime('now'), datetime('now'))`,
+        last_attempt_at, idempotency_key, created_at, updated_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, datetime('now'), datetime('now'))`,
       [
         id,
         target.postId,
@@ -354,9 +373,14 @@ export class Database {
         target.retryCount ?? 0,
         target.maxRetries ?? 3,
         target.lastAttemptAt ?? null,
+        target.idempotencyKey ?? null,
       ],
     );
     return id;
+  }
+
+  async getTarget(id: string): Promise<PostPlatformTarget | null> {
+    return this.queryFirst<PostPlatformTarget>('SELECT * FROM post_platform_targets WHERE id = ?1', [id]);
   }
 
   async listTargetsByPost(postId: string): Promise<PostPlatformTarget[]> {
@@ -380,6 +404,8 @@ export class Database {
         | 'publishedAt'
         | 'retryCount'
         | 'lastAttemptAt'
+        | 'uncertainAt'
+        | 'idempotencyKey'
       >
     >,
   ): Promise<void> {
@@ -402,6 +428,8 @@ export class Database {
     add('published_at', updates.publishedAt);
     add('retry_count', updates.retryCount);
     add('last_attempt_at', updates.lastAttemptAt);
+    add('uncertain_at', updates.uncertainAt);
+    add('idempotency_key', updates.idempotencyKey);
     sets.push(`updated_at = datetime('now')`);
     params.push(id);
     await this.query(`UPDATE post_platform_targets SET ${sets.join(', ')} WHERE id = ?${i}`, params);
@@ -416,8 +444,8 @@ export class Database {
     await this.query(
       `INSERT INTO publish_jobs
        (id, post_id, account_id, platform, status, attempt, max_attempts, next_run_at,
-        locked_by, locked_at, last_error, created_at, updated_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, datetime('now'), datetime('now'))`,
+        locked_by, locked_at, last_error, idempotency_key, created_at, updated_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, datetime('now'), datetime('now'))`,
       [
         id,
         job.postId,
@@ -430,16 +458,51 @@ export class Database {
         job.lockedBy ?? null,
         job.lockedAt ?? null,
         job.lastError ?? null,
+        job.idempotencyKey ?? null,
       ],
     );
     return id;
+  }
+
+  async getJobByIdempotencyKey(key: string): Promise<PublishJob | null> {
+    return this.queryFirst<PublishJob>('SELECT * FROM publish_jobs WHERE idempotency_key = ?1', [key]);
+  }
+
+  async rescheduleJob(id: string, nextRunAt: string): Promise<void> {
+    await this.query(
+      `UPDATE publish_jobs SET status = 'pending', next_run_at = ?1, locked_by = NULL, locked_at = NULL, updated_at = datetime('now') WHERE id = ?2`,
+      [nextRunAt, id],
+    );
+  }
+
+  async listJobsByPost(postId: string): Promise<PublishJob[]> {
+    return this.queryAll<PublishJob>('SELECT * FROM publish_jobs WHERE post_id = ?1 ORDER BY created_at', [postId]);
+  }
+
+  async cancelJobsForPost(postId: string): Promise<void> {
+    await this.query(
+      `UPDATE publish_jobs SET status = 'dlq', last_error = 'cancelled', updated_at = datetime('now')
+       WHERE post_id = ?1 AND status IN ('pending','failed','processing')`,
+      [postId],
+    );
+  }
+
+  async resetJobForRetry(id: string, nextRunAt: string): Promise<void> {
+    await this.query(
+      `UPDATE publish_jobs
+       SET status = 'pending', attempt = 0, last_error = NULL, next_run_at = ?1,
+           locked_by = NULL, locked_at = NULL, updated_at = datetime('now')
+       WHERE id = ?2`,
+      [nextRunAt, id],
+    );
   }
 
   async listDueJobs(limit = 50): Promise<PublishJob[]> {
     const now = new Date().toISOString();
     return this.queryAll<PublishJob>(
       `SELECT * FROM publish_jobs
-       WHERE status IN ('pending', 'failed')
+       WHERE (status IN ('pending', 'failed')
+              OR (status = 'processing' AND (locked_by IS NULL OR locked_at < datetime('now', '-10 minutes'))))
          AND next_run_at <= ?1
        ORDER BY next_run_at ASC
        LIMIT ?2`,
@@ -456,7 +519,9 @@ export class Database {
     const res = await this.query(
       `UPDATE publish_jobs
        SET status = 'processing', locked_by = ?1, locked_at = ?2, updated_at = datetime('now')
-       WHERE id = ?3 AND status IN ('pending', 'failed') AND (locked_by IS NULL OR locked_at < datetime('now', '-10 minutes'))`,
+       WHERE id = ?3
+         AND (status IN ('pending', 'failed')
+              OR (status = 'processing' AND (locked_by IS NULL OR locked_at < datetime('now', '-10 minutes'))))`,
       [lockedBy, now, id],
     );
     return (res.meta?.changes ?? 0) > 0;
@@ -523,6 +588,7 @@ export class Database {
     platformUrl,
     errorCode,
     errorMessage,
+    attempt = 0,
   }: {
     postId: string;
     accountId: string;
@@ -532,12 +598,13 @@ export class Database {
     platformUrl?: string | null;
     errorCode?: string | null;
     errorMessage?: string | null;
+    attempt?: number;
   }): Promise<void> {
     await this.query(
       `INSERT INTO publish_logs
        (id, post_id, account_id, platform, status, platform_post_id, platform_url,
-        error_code, error_message, created_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, datetime('now'))`,
+        error_code, error_message, attempt, created_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, datetime('now'))`,
       [
         crypto.randomUUID(),
         postId,
@@ -548,8 +615,160 @@ export class Database {
         platformUrl ?? null,
         errorCode ?? null,
         errorMessage ?? null,
+        attempt,
       ],
     );
+  }
+
+  async writeDeliveryAttempt(input: {
+    targetId: string;
+    jobId?: string | null;
+    postId: string;
+    platform: Platform;
+    attempt: number;
+    status: DeliveryAttempt['status'];
+    errorCode?: string | null;
+    errorMessage?: string | null;
+    startedAt?: string;
+    finishedAt?: string | null;
+  }): Promise<string> {
+    const id = crypto.randomUUID();
+    await this.query(
+      `INSERT INTO delivery_attempts
+       (id, target_id, job_id, post_id, platform, attempt, status, error_code,
+        error_message, started_at, finished_at, created_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, datetime('now'))`,
+      [
+        id,
+        input.targetId,
+        input.jobId ?? null,
+        input.postId,
+        input.platform,
+        input.attempt,
+        input.status,
+        input.errorCode ?? null,
+        input.errorMessage ?? null,
+        input.startedAt ?? new Date().toISOString(),
+        input.finishedAt ?? null,
+      ],
+    );
+    return id;
+  }
+
+  async listDeliveryAttempts(postId: string): Promise<DeliveryAttempt[]> {
+    return this.queryAll<DeliveryAttempt>(
+      'SELECT * FROM delivery_attempts WHERE post_id = ?1 ORDER BY attempt, created_at',
+      [postId],
+    );
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Optional browser-bridge metadata                                   */
+  /* ------------------------------------------------------------------ */
+
+  async createBrowserProfile(profile: Omit<BrowserProfile, 'id' | 'createdAt' | 'updatedAt'>): Promise<string> {
+    const id = crypto.randomUUID();
+    await this.query(
+      `INSERT INTO browser_profiles
+       (id, user_id, platform, account_id, label, bridge_profile_id, status,
+        last_checked_at, last_error, created_at, updated_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, datetime('now'), datetime('now'))`,
+      [
+        id,
+        profile.userId,
+        profile.platform,
+        profile.accountId ?? null,
+        profile.label,
+        profile.bridgeProfileId,
+        profile.status,
+        profile.lastCheckedAt ?? null,
+        profile.lastError ?? null,
+      ],
+    );
+    return id;
+  }
+
+  async listBrowserProfiles(userId: string): Promise<BrowserProfile[]> {
+    return this.queryAll<BrowserProfile>(
+      'SELECT * FROM browser_profiles WHERE user_id = ?1 ORDER BY created_at DESC',
+      [userId],
+    );
+  }
+
+  async getBrowserProfile(id: string): Promise<BrowserProfile | null> {
+    return this.queryFirst<BrowserProfile>('SELECT * FROM browser_profiles WHERE id = ?1', [id]);
+  }
+
+  async updateBrowserProfile(
+    id: string,
+    updates: Partial<Pick<BrowserProfile, 'status' | 'lastCheckedAt' | 'lastError'>>,
+  ): Promise<void> {
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    let i = 1;
+    if (updates.status !== undefined) { sets.push(`status = ?${i++}`); params.push(updates.status); }
+    if (updates.lastCheckedAt !== undefined) { sets.push(`last_checked_at = ?${i++}`); params.push(updates.lastCheckedAt); }
+    if (updates.lastError !== undefined) { sets.push(`last_error = ?${i++}`); params.push(updates.lastError); }
+    if (sets.length === 0) return;
+    sets.push(`updated_at = datetime('now')`);
+    params.push(id);
+    await this.query(`UPDATE browser_profiles SET ${sets.join(', ')} WHERE id = ?${i}`, params);
+  }
+
+  async deleteBrowserProfile(id: string): Promise<void> {
+    await this.query('DELETE FROM browser_profiles WHERE id = ?1', [id]);
+  }
+
+  async createBrowserJob(job: Omit<BrowserJob, 'id' | 'createdAt' | 'updatedAt'>): Promise<string> {
+    const id = crypto.randomUUID();
+    await this.query(
+      `INSERT INTO browser_jobs
+       (id, user_id, profile_id, post_id, target_id, kind, status, bridge_job_id,
+        result_url, error_code, error_message, created_at, updated_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, datetime('now'), datetime('now'))`,
+      [
+        id,
+        job.userId,
+        job.profileId,
+        job.postId ?? null,
+        job.targetId ?? null,
+        job.kind,
+        job.status,
+        job.bridgeJobId ?? null,
+        job.resultUrl ?? null,
+        job.errorCode ?? null,
+        job.errorMessage ?? null,
+      ],
+    );
+    return id;
+  }
+
+  async getBrowserJob(id: string): Promise<BrowserJob | null> {
+    return this.queryFirst<BrowserJob>('SELECT * FROM browser_jobs WHERE id = ?1', [id]);
+  }
+
+  async listBrowserJobs(userId: string, limit = 50): Promise<BrowserJob[]> {
+    return this.queryAll<BrowserJob>(
+      'SELECT * FROM browser_jobs WHERE user_id = ?1 ORDER BY created_at DESC LIMIT ?2',
+      [userId, limit],
+    );
+  }
+
+  async updateBrowserJob(
+    id: string,
+    updates: Partial<Pick<BrowserJob, 'status' | 'resultUrl' | 'errorCode' | 'errorMessage'>>,
+  ): Promise<void> {
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    let i = 1;
+    if (updates.status !== undefined) { sets.push(`status = ?${i++}`); params.push(updates.status); }
+    if (updates.resultUrl !== undefined) { sets.push(`result_url = ?${i++}`); params.push(updates.resultUrl); }
+    if (updates.errorCode !== undefined) { sets.push(`error_code = ?${i++}`); params.push(updates.errorCode); }
+    if (updates.errorMessage !== undefined) { sets.push(`error_message = ?${i++}`); params.push(updates.errorMessage); }
+    if (sets.length === 0) return;
+    sets.push(`updated_at = datetime('now')`);
+    params.push(id);
+    await this.query(`UPDATE browser_jobs SET ${sets.join(', ')} WHERE id = ?${i}`, params);
   }
 
   /* ------------------------------------------------------------------ */
@@ -589,6 +808,10 @@ export class Database {
 
   async getMediaById(id: string): Promise<Media | null> {
     return this.queryFirst<Media>('SELECT * FROM media WHERE id = ?1', [id]);
+  }
+
+  async deleteMedia(id: string): Promise<void> {
+    await this.query('DELETE FROM media WHERE id = ?1', [id]);
   }
 
   async incrementMediaUsage(id: string): Promise<void> {

@@ -1,89 +1,99 @@
 /**
- * /api/v1/posts — posts CRUD and publishing.
+ * /api/v1/posts — unified posts, delivery tracking, retry and publishing.
  */
 
 import type { Env, PostStatus } from '../../types';
-import { Router } from './router';
-import { json } from './router';
-import { withAuthAndRateLimit } from '../middleware';
+import { Router, json } from './router';
+import { ApiError, withAuthAndRateLimit } from '../middleware';
 import { PostService } from '../../services/posts';
 import { Scheduler } from '../../services/scheduler';
 import { Database } from '../../db';
 import { AdapterRegistry } from '../../adapters/registry';
+import { normalisePostPayload } from '../../services/publishing';
 
 export function postsRoutes(env: Env) {
   const r = new Router();
 
-  const makeScheduler = (db: Database) => new Scheduler(
-    db,
-    new AdapterRegistry(env),
-    env.ENCRYPTION_KEY,
-  );
+  const scheduler = (db: Database) => new Scheduler(db, new AdapterRegistry(env), env.ENCRYPTION_KEY);
+  const service = (db: Database) => new PostService(db, scheduler(db), env.PUBLISH_QUEUE);
 
   r.get('/', async (_req, _ctx) => {
     return withAuthAndRateLimit(env, _req, async (_innerReq, c) => {
       const url = new URL(_innerReq.url);
       const status = url.searchParams.get('status') as PostStatus | undefined;
-      const limit = parseInt(url.searchParams.get('limit') || '50', 10);
-      const offset = parseInt(url.searchParams.get('offset') || '0', 10);
-      const svc = new PostService(c.db, makeScheduler(c.db));
-      const posts = await svc.listPosts(c.userId, { status, limit, offset });
+      const limit = Math.min(parseInt(url.searchParams.get('limit') || '50', 10) || 50, 100);
+      const offset = Math.max(parseInt(url.searchParams.get('offset') || '0', 10) || 0, 0);
+      const posts = await service(c.db).listPosts(c.userId, { status, limit, offset });
       return json({ posts });
+    });
+  });
+
+  r.get('/deliveries/recent', async (_req, _ctx) => {
+    return withAuthAndRateLimit(env, _req, async (_innerReq, c) => {
+      const url = new URL(_innerReq.url);
+      const limit = Math.min(parseInt(url.searchParams.get('limit') || '50', 10) || 50, 100);
+      const deliveries = await service(c.db).listRecentDeliveries(c.userId, limit);
+      return json({ deliveries });
     });
   });
 
   r.post('/', async (_req, _ctx) => {
     return withAuthAndRateLimit(env, _req, async (_innerReq, c) => {
-      const body = await parsePostBody(_innerReq);
-      const svc = new PostService(c.db, makeScheduler(c.db));
-      const result = await svc.createPost({
-        userId: c.userId,
-        title: body.title ?? null,
-        body: body.body,
-        status: body.status,
-        scheduledAt: body.scheduledAt ?? null,
-        language: body.language ?? null,
-        brandVoice: body.brandVoice ?? null,
-        mediaIds: body.mediaIds ?? [],
-        aiGenerated: body.aiGenerated ?? false,
-        aiPrompt: body.aiPrompt ?? null,
-        idempotencyKey: body.idempotencyKey,
-        targets: body.targets,
-      });
-      return json({ post: result.post, targets: result.targets, jobIds: result.jobIds }, 201);
+      const payload = await readJson(_innerReq);
+      const headerKey = _innerReq.headers.get('Idempotency-Key');
+      if (headerKey && !payload.idempotencyKey) payload.idempotencyKey = headerKey;
+      const input = await normalisePostPayload(c.db, c.userId, payload);
+      const result = await service(c.db).createPost(input);
+      return json(
+        {
+          post: result.post,
+          targets: result.targets,
+          jobIds: result.jobIds,
+          idempotentReplay: result.idempotentReplay,
+        },
+        result.idempotentReplay ? 200 : 201,
+      );
     });
   });
 
   r.get('/:id', async (_req, ctx) => {
     return withAuthAndRateLimit(env, _req, async (_innerReq, c) => {
-      const svc = new PostService(c.db, makeScheduler(c.db));
-      const post = await svc.getPost(ctx.params.id);
-      if (!post || post.userId !== c.userId) {
-        return json({ error: { code: 'NOT_FOUND', message: 'Post not found.' } }, 404);
-      }
+      const post = await service(c.db).getPost(ctx.params.id);
+      if (!post || post.userId !== c.userId) throw new ApiError(404, 'NOT_FOUND', 'Post not found.');
       return json({ post });
     });
   });
 
   r.patch('/:id', async (_req, ctx) => {
     return withAuthAndRateLimit(env, _req, async (_innerReq, c) => {
-      const body = await parsePatchBody(_innerReq);
-      const svc = new PostService(c.db, makeScheduler(c.db));
+      const body = await readJson(_innerReq);
+      const svc = service(c.db);
       const post = await svc.getPost(ctx.params.id);
-      if (!post || post.userId !== c.userId) {
-        return json({ error: { code: 'NOT_FOUND', message: 'Post not found.' } }, 404);
+      if (!post || post.userId !== c.userId) throw new ApiError(404, 'NOT_FOUND', 'Post not found.');
+      if (post.status === 'publishing' || post.status === 'published') {
+        throw new ApiError(409, 'POST_LOCKED', 'Publishing and published posts cannot be edited.');
       }
-      await svc.updatePost(ctx.params.id, body);
+      if (body.status !== undefined && body.status !== 'scheduled') {
+        throw new ApiError(400, 'INVALID_STATUS', 'Only status=scheduled is supported for updates. Create a new draft instead.');
+      }
+      if (body.status === 'scheduled' && (!body.scheduledAt || Number.isNaN(Date.parse(body.scheduledAt)))) {
+        throw new ApiError(400, 'MISSING_SCHEDULED_AT', 'scheduledAt must be an ISO-8601 timestamp when scheduling.');
+      }
+      const allowed = ['title', 'body', 'status', 'scheduledAt', 'language', 'brandVoice', 'mediaIds', 'aiPrompt', 'platformOverrides'];
+      const updates: Record<string, unknown> = {};
+      for (const key of allowed) if (body[key] !== undefined) updates[key] = body[key];
+      await svc.updatePost(ctx.params.id, updates as any);
       return json({ ok: true });
     });
   });
 
   r.delete('/:id', async (_req, ctx) => {
     return withAuthAndRateLimit(env, _req, async (_innerReq, c) => {
-      const svc = new PostService(c.db, makeScheduler(c.db));
+      const svc = service(c.db);
       const post = await svc.getPost(ctx.params.id);
-      if (!post || post.userId !== c.userId) {
-        return json({ error: { code: 'NOT_FOUND', message: 'Post not found.' } }, 404);
+      if (!post || post.userId !== c.userId) throw new ApiError(404, 'NOT_FOUND', 'Post not found.');
+      if (post.status === 'publishing' || post.status === 'published') {
+        throw new ApiError(409, 'POST_LOCKED', 'Publishing and published posts cannot be deleted.');
       }
       await svc.deletePost(ctx.params.id);
       return json({ ok: true });
@@ -92,7 +102,10 @@ export function postsRoutes(env: Env) {
 
   r.post('/:id/publish', async (_req, ctx) => {
     return withAuthAndRateLimit(env, _req, async (_innerReq, c) => {
-      const svc = new PostService(c.db, makeScheduler(c.db));
+      const svc = service(c.db);
+      const post = await svc.getPost(ctx.params.id);
+      if (!post || post.userId !== c.userId) throw new ApiError(404, 'NOT_FOUND', 'Post not found.');
+      if (post.status === 'cancelled') throw new ApiError(409, 'POST_CANCELLED', 'Cancelled posts cannot be published.');
       const result = await svc.publishNow(ctx.params.id, c.userId);
       return json({ ok: true, ...result });
     });
@@ -100,43 +113,111 @@ export function postsRoutes(env: Env) {
 
   r.post('/:id/schedule', async (_req, ctx) => {
     return withAuthAndRateLimit(env, _req, async (_innerReq, c) => {
-      const body = await parseScheduleBody(_innerReq);
-      const svc = new PostService(c.db, makeScheduler(c.db));
+      const body = await readJson(_innerReq);
+      if (!body.scheduledAt || Number.isNaN(Date.parse(body.scheduledAt))) {
+        throw new ApiError(400, 'MISSING_SCHEDULED_AT', 'scheduledAt must be an ISO-8601 timestamp.');
+      }
+      if (Date.parse(body.scheduledAt) <= Date.now()) {
+        throw new ApiError(400, 'INVALID_SCHEDULED_AT', 'scheduledAt must be in the future.');
+      }
+      const svc = service(c.db);
       const post = await svc.getPost(ctx.params.id);
-      if (!post || post.userId !== c.userId) {
-        return json({ error: { code: 'NOT_FOUND', message: 'Post not found.' } }, 404);
+      if (!post || post.userId !== c.userId) throw new ApiError(404, 'NOT_FOUND', 'Post not found.');
+      if (post.status === 'published' || post.status === 'publishing' || post.status === 'cancelled') {
+        throw new ApiError(409, 'POST_LOCKED', 'This post can no longer be scheduled.');
       }
       await svc.updatePost(ctx.params.id, { status: 'scheduled', scheduledAt: body.scheduledAt });
-      const scheduler = new Scheduler(c.db, new AdapterRegistry(env), env.ENCRYPTION_KEY);
-      const jobIds = await scheduler.createJobsForPost(ctx.params.id);
+      const jobIds = await scheduler(c.db).createJobsForPost(ctx.params.id);
       return json({ ok: true, jobIds });
+    });
+  });
+
+  r.post('/:id/cancel', async (_req, ctx) => {
+    return withAuthAndRateLimit(env, _req, async (_innerReq, c) => {
+      const svc = service(c.db);
+      const post = await svc.getPost(ctx.params.id);
+      if (!post || post.userId !== c.userId) throw new ApiError(404, 'NOT_FOUND', 'Post not found.');
+      if (post.status === 'published') throw new ApiError(409, 'POST_PUBLISHED', 'Published posts cannot be cancelled.');
+      await svc.cancelPost(ctx.params.id, c.userId);
+      return json({ ok: true });
+    });
+  });
+
+  r.get('/:id/deliveries', async (_req, ctx) => {
+    return withAuthAndRateLimit(env, _req, async (_innerReq, c) => {
+      const result = await service(c.db).getDeliveries(ctx.params.id, c.userId);
+      if (!result) throw new ApiError(404, 'NOT_FOUND', 'Post not found.');
+      return json(result);
+    });
+  });
+
+  r.post('/:id/deliveries/:targetId/retry', async (_req, ctx) => {
+    return withAuthAndRateLimit(env, _req, async (_innerReq, c) => {
+      const body = await readJson(_innerReq).catch(() => ({} as Record<string, unknown>));
+      const svc = service(c.db);
+      const post = await svc.getPost(ctx.params.id);
+      if (!post || post.userId !== c.userId) throw new ApiError(404, 'NOT_FOUND', 'Post not found.');
+      const target = await c.db.getTarget(ctx.params.targetId);
+      if (!target || target.postId !== post.id) throw new ApiError(404, 'NOT_FOUND', 'Delivery not found.');
+      if (target.platformPostId || target.status === 'published') {
+        throw new ApiError(409, 'ALREADY_PUBLISHED', 'This delivery already published successfully and cannot be retried.');
+      }
+      if (target.uncertainAt && body.confirmUncertain !== true) {
+        throw new ApiError(
+          409,
+          'UNCERTAIN_DELIVERY',
+          'The platform may already have accepted this post. Retrying can create a duplicate. Send confirmUncertain=true to retry explicitly.',
+        );
+      }
+      await c.db.updateTarget(target.id, {
+        status: 'scheduled',
+        uncertainAt: null,
+        errorCode: null,
+        errorMessage: null,
+        retryCount: 0,
+      });
+      await c.db.updatePost(post.id, { status: 'publishing', publishedAt: null });
+      const key = `${post.id}:target:${target.id}`;
+      const existing = await c.db.getJobByIdempotencyKey(key);
+      let jobId: string;
+      if (existing) {
+        await c.db.resetJobForRetry(existing.id, new Date().toISOString());
+        jobId = existing.id;
+      } else {
+        jobId = await c.db.createJob({
+          postId: post.id,
+          accountId: target.accountId,
+          platform: target.platform,
+          status: 'pending',
+          attempt: 0,
+          maxAttempts: target.maxRetries,
+          nextRunAt: new Date().toISOString(),
+          idempotencyKey: key,
+        });
+      }
+      try {
+        await env.PUBLISH_QUEUE.send({ jobId, postId: post.id });
+      } catch {
+        // cron fallback
+      }
+      return json({ ok: true, jobId });
     });
   });
 
   return r;
 }
 
-async function parsePostBody(req: Request): Promise<any> {
+async function readJson(req: Request): Promise<Record<string, any>> {
   const ct = req.headers.get('content-type') || '';
-  if (!ct.includes('application/json')) throw new Error('INVALID_CONTENT_TYPE');
-  const body = (await req.json()) as any;
-  if (!body.body || typeof body.body !== 'string') throw new Error('MISSING_BODY');
-  if (!body.targets || !Array.isArray(body.targets) || body.targets.length === 0) throw new Error('MISSING_TARGETS');
-  if (!body.idempotencyKey) body.idempotencyKey = crypto.randomUUID();
-  if (!body.status) body.status = 'draft';
-  return body;
-}
-
-async function parsePatchBody(req: Request): Promise<any> {
-  const body = (await req.json()) as any;
-  const allowed = ['title', 'body', 'status', 'scheduledAt', 'language', 'brandVoice', 'mediaIds', 'aiPrompt'];
-  const out: any = {};
-  for (const k of allowed) if (body[k] !== undefined) out[k] = body[k];
-  return out;
-}
-
-async function parseScheduleBody(req: Request): Promise<any> {
-  const body = (await req.json()) as any;
-  if (!body.scheduledAt) throw new Error('MISSING_SCHEDULED_AT');
-  return body;
+  if (!ct.includes('application/json')) throw new ApiError(415, 'INVALID_CONTENT_TYPE', 'Content-Type must be application/json.');
+  try {
+    const body = await req.json();
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new ApiError(400, 'INVALID_BODY', 'Request body must be a JSON object.');
+    }
+    return body as Record<string, any>;
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    throw new ApiError(400, 'INVALID_JSON', 'Request body is not valid JSON.');
+  }
 }

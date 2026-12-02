@@ -24,6 +24,17 @@ import { encrypt } from '../crypto';
 const BASE_DELAY_MS = 60_000; // 1 minute
 const MAX_ATTEMPTS = 5;
 
+function isUncertainFailure(err: unknown): boolean {
+  if (err instanceof RateLimitError) return false;
+  if (err instanceof AdapterError && err.statusCode !== undefined) return false;
+  if (err instanceof TypeError) return true;
+  if (err instanceof Error) {
+    if (err.name === 'AbortError' || err.name === 'TimeoutError') return true;
+    return /fetch failed|network|timed? ?out|socket|econnreset|econnrefused/i.test(err.message);
+  }
+  return false;
+}
+
 export type DueJobWithContext = PublishJob & {
   post: Post;
   account: SocialAccount;
@@ -37,13 +48,28 @@ export class Scheduler {
     private readonly encryptionSecret?: string,
   ) {}
 
-  /** Create publish jobs for all targets of a post. Skips already-published targets. */
+  /**
+   * Create publish jobs for all targets of a post. Skips already-published
+   * targets and deduplicates by a deterministic per-target job key. Calling
+   * this repeatedly (queue retry, workflow retry, double-click) is safe.
+   */
   async createJobsForPost(postId: string): Promise<string[]> {
+    const post = await this.db.getPost(postId);
     const targets = await this.db.listTargetsByPost(postId);
     const ids: string[] = [];
     const now = new Date().toISOString();
     for (const t of targets) {
-      if (t.platformPostId) continue; // duplicate prevention at DB layer
+      if (t.platformPostId || t.status === 'cancelled' || t.uncertainAt) continue;
+      const key = `${postId}:target:${t.id}`;
+      const nextRunAt = t.scheduledAt ?? post?.scheduledAt ?? now;
+      const existing = await this.db.getJobByIdempotencyKey(key);
+      if (existing) {
+        if (existing.status === 'pending' || existing.status === 'failed') {
+          await this.db.rescheduleJob(existing.id, nextRunAt);
+          ids.push(existing.id);
+        }
+        continue;
+      }
       const id = await this.db.createJob({
         postId,
         accountId: t.accountId,
@@ -51,7 +77,8 @@ export class Scheduler {
         status: 'pending',
         attempt: 0,
         maxAttempts: MAX_ATTEMPTS,
-        nextRunAt: t.scheduledAt ?? now,
+        nextRunAt,
+        idempotencyKey: key,
       });
       ids.push(id);
     }
@@ -84,6 +111,10 @@ export class Scheduler {
     workerId: string,
     media: MediaForPublish[] = [],
   ): Promise<{ processed: boolean; skipped: boolean }> {
+    // Terminal job or uncertain delivery must never be replayed implicitly.
+    if (job.status === 'completed' || job.status === 'dlq' || job.target.uncertainAt) {
+      return { processed: false, skipped: true };
+    }
     // Duplicate prevention: already published?
     if (job.target.platformPostId) {
       await this.db.completeJob(job.id);
@@ -131,11 +162,22 @@ export class Scheduler {
         account = (await this.db.getAccount(account.id)) ?? account;
       }
 
+      const attempt = (job.attempt ?? 0) + 1;
+      const startedAt = new Date().toISOString();
       await this.db.updateTarget(job.target.id, {
         status: 'publishing',
-        lastAttemptAt: new Date().toISOString(),
+        lastAttemptAt: startedAt,
       });
-      await this.db.incrementJobAttempt(job.id, (job.attempt ?? 0) + 1);
+      await this.db.incrementJobAttempt(job.id, attempt);
+      await this.db.writeDeliveryAttempt({
+        targetId: job.target.id,
+        jobId: job.id,
+        postId: job.post.id,
+        platform: job.platform,
+        attempt,
+        status: 'started',
+        startedAt,
+      });
 
       const result = await adapter.publish({
         account,
@@ -150,6 +192,9 @@ export class Scheduler {
           platformPostId: result.platformPostId ?? null,
           platformUrl: result.platformUrl ?? null,
           publishedAt: result.publishedAt ?? new Date().toISOString(),
+          errorCode: null,
+          errorMessage: null,
+          uncertainAt: null,
         });
         await this.db.completeJob(job.id);
         await this.db.writePublishLog({
@@ -159,6 +204,17 @@ export class Scheduler {
           status: 'success',
           platformPostId: result.platformPostId ?? null,
           platformUrl: result.platformUrl ?? null,
+          attempt,
+        });
+        await this.db.writeDeliveryAttempt({
+          targetId: job.target.id,
+          jobId: job.id,
+          postId: job.post.id,
+          platform: job.platform,
+          attempt,
+          status: 'success',
+          startedAt,
+          finishedAt: new Date().toISOString(),
         });
         await this.db.writeAuditLog({
           userId: job.post.userId,
@@ -176,19 +232,30 @@ export class Scheduler {
     }
   }
 
-  /** Exponential backoff + retry or DLQ. */
+  /**
+   * Exponential backoff + retry or DLQ.
+   *
+   * If the request failed without an HTTP response (timeout / socket reset),
+   * the platform may already have accepted the post. Retrying blindly could
+   * create a duplicate public post, so the delivery is marked `uncertain` and
+   * never retried automatically.
+   */
   private async handleJobFailure(job: DueJobWithContext, err: unknown): Promise<{ processed: boolean; skipped: boolean }> {
     const attempt = (job.attempt ?? 0) + 1;
     const errorMessage = err instanceof Error ? err.message : String(err);
-    const retryable = err instanceof RateLimitError || (err instanceof AdapterError ? err.retryable : true);
+    const errorCode = err instanceof AdapterError ? err.code : 'UNKNOWN';
+    const uncertain = isUncertainFailure(err);
+    const retryable = !uncertain && (err instanceof RateLimitError || (err instanceof AdapterError ? err.retryable : true));
     const retryAfterSeconds = err instanceof RateLimitError ? err.retryAfterSeconds : undefined;
+    const now = new Date().toISOString();
 
     await this.db.updateTarget(job.target.id, {
       status: 'failed',
-      errorCode: err instanceof AdapterError ? err.code : 'UNKNOWN',
+      errorCode,
       errorMessage: errorMessage.slice(0, 500),
-      lastAttemptAt: new Date().toISOString(),
+      lastAttemptAt: now,
       retryCount: attempt,
+      ...(uncertain ? { uncertainAt: now } : {}),
     });
     await this.db.incrementJobAttempt(job.id, attempt);
     await this.db.writePublishLog({
@@ -196,18 +263,31 @@ export class Scheduler {
       accountId: job.account.id,
       platform: job.platform,
       status: 'failed',
-      errorCode: err instanceof AdapterError ? err.code : 'UNKNOWN',
+      errorCode: uncertain ? 'UNCERTAIN' : errorCode,
       errorMessage: errorMessage.slice(0, 500),
+      attempt,
+    });
+    await this.db.writeDeliveryAttempt({
+      targetId: job.target.id,
+      jobId: job.id,
+      postId: job.post.id,
+      platform: job.platform,
+      attempt,
+      status: uncertain ? 'uncertain' : 'failed',
+      errorCode: uncertain ? 'UNCERTAIN' : errorCode,
+      errorMessage: errorMessage.slice(0, 500),
+      startedAt: now,
+      finishedAt: now,
     });
     await this.db.writeAuditLog({
       userId: job.post.userId,
-      action: 'publish.failed',
+      action: uncertain ? 'publish.uncertain' : 'publish.failed',
       targetType: 'publish_job',
       targetId: job.id,
-      metadata: { platform: job.platform, attempt, error: errorMessage.slice(0, 300) },
+      metadata: { platform: job.platform, attempt, error: errorMessage.slice(0, 300), uncertain },
     });
 
-    if (attempt >= MAX_ATTEMPTS || !retryable) {
+    if (uncertain || attempt >= MAX_ATTEMPTS || !retryable) {
       await this.db.moveJobToDLQ(job.id);
       await this.db.updateTarget(job.target.id, { status: 'failed' });
       await this.maybeFinalizePost(job.post.id);

@@ -97,4 +97,38 @@ export class AccountService {
   async getAccessToken(account: SocialAccount): Promise<string> {
     return decrypt(this.encryptionSecret, account.accessTokenEncrypted);
   }
+
+  /** Persist a Pinterest board selection in account metadata (never a token). */
+  async setSelectedBoard(account: SocialAccount, boardId: string): Promise<void> {
+    let metadata: Record<string, unknown> = {};
+    if (account.metadata) {
+      try {
+        const parsed = JSON.parse(account.metadata);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) metadata = parsed;
+      } catch {
+        metadata = {};
+      }
+    }
+    metadata.selectedBoardId = boardId;
+    await this.db.updateAccountTokens(account.id, { metadata: JSON.stringify(metadata) });
+  }
+
+  /** List Pinterest boards through the official API. */
+  async listBoards(account: SocialAccount): Promise<Array<{ id: string; name: string }>> {
+    if (account.platform !== 'pinterest') throw new Error('Boards are only available for Pinterest accounts.');
+    const adapter = this.registry.get('pinterest');
+    if (!adapter.listBoards) throw new Error('Pinterest board listing is unavailable.');
+    const token = await this.getAccessToken(account);
+    return adapter.listBoards(token);
+  }
+
+  /** Public account shape: encrypted tokens are always removed. */
+  static publicAccount(account: SocialAccount) {
+    const {
+      accessTokenEncrypted: _accessTokenEncrypted,
+      refreshTokenEncrypted: _refreshTokenEncrypted,
+      ...safe
+    } = account;
+    return safe;
+  }
 }

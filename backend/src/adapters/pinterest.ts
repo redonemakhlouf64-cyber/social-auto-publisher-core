@@ -195,7 +195,8 @@ export class PinterestAdapter implements SocialAdapter {
     const accessToken = await decryptStoredToken('pinterest', this.env, input.account.accessTokenEncrypted);
     if (!accessToken) throw new CredentialsError('pinterest', 'No access token.');
 
-    const boardId = this.resolveBoardId(input.account);
+    const override = input.post.platformOverrides?.pinterest;
+    const boardId = override?.boardId ?? this.resolveBoardId(input.account);
     if (!boardId) {
       throw new CredentialsError(
         'pinterest',
@@ -216,9 +217,9 @@ export class PinterestAdapter implements SocialAdapter {
     const body: Record<string, unknown> = {
       board_id: boardId,
       media_source: mediaSource,
-      title: input.post.title ?? input.post.body.slice(0, 100),
-      description: input.post.body,
-      link: this.extractLink(input.post.title) ?? undefined,
+      title: override?.title ?? input.post.title ?? (override?.text ?? input.post.body).slice(0, 100),
+      description: override?.description ?? override?.text ?? input.post.body,
+      link: override?.link ?? this.extractLink(input.post.title) ?? undefined,
     };
     // Remove undefined values
     Object.keys(body).forEach((k) => body[k] === undefined && delete body[k]);

@@ -52,6 +52,15 @@ export function Badge({
     processing: 'bg-blue-100 text-blue-700',
     completed: 'bg-green-100 text-green-700',
     dlq: 'bg-red-100 text-red-700',
+    queued: 'bg-amber-100 text-amber-700',
+    retrying: 'bg-orange-100 text-orange-700',
+    uncertain: 'bg-amber-100 text-amber-800',
+    ready: 'bg-green-100 text-green-700',
+    stopped: 'bg-gray-100 text-gray-600',
+    reauth_required: 'bg-amber-100 text-amber-700',
+    online: 'bg-green-100 text-green-700',
+    offline: 'bg-red-100 text-red-700',
+    disabled: 'bg-gray-100 text-gray-500',
   };
   return (
     <span className={`${base} ${status ? variants[status] ?? variants.draft : ''} ${className}`}>

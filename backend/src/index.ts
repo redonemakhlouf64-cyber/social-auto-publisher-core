@@ -28,10 +28,28 @@ const handler = {
         headers: {
           'Access-Control-Allow-Origin': '*',
           'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-          'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+          'Access-Control-Allow-Headers': 'Content-Type, Authorization, Idempotency-Key',
           'Access-Control-Max-Age': '86400',
         },
       });
+    }
+
+    // Public, unguessable media objects for platform fetchers. R2 keys contain
+    // a random UUID and are never listed publicly. Do not expose the bucket.
+    if (request.method === 'GET' && url.pathname.startsWith('/media/')) {
+      const key = decodeURIComponent(url.pathname.slice('/media/'.length));
+      if (!key.startsWith('media/')) {
+        return new Response('Not found', { status: 404 });
+      }
+      const object = await env.MEDIA.get(key);
+      if (!object) return new Response('Not found', { status: 404 });
+      const headers = new Headers();
+      object.writeHttpMetadata(headers);
+      headers.set('etag', object.httpEtag);
+      headers.set('Cache-Control', 'public, max-age=3600');
+      headers.set('X-Content-Type-Options', 'nosniff');
+      headers.set('Content-Disposition', 'inline');
+      return new Response(object.body, { headers });
     }
 
     // Health (short alias and canonical versioned path)

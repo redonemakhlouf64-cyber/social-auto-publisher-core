@@ -320,7 +320,9 @@ export class XAdapter implements SocialAdapter {
       }
     }
 
-    const body: Record<string, unknown> = { text: input.post.body };
+    const override = input.post.platformOverrides?.x;
+    const text = override?.text ?? input.post.body;
+    const body: Record<string, unknown> = { text };
     if (mediaIds.length) body.media = { media_ids: mediaIds };
 
     const res = await client.postForm(`${API_BASE}/${API_VERSION}/tweets.json`, {

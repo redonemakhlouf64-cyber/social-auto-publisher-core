@@ -63,6 +63,26 @@ export async function verifyApiKey(key: string): Promise<void> {
   }
 }
 
+async function uploadFile(path: string, file: File): Promise<any> {
+  if (!apiKey) throw new Error('API key is not set.');
+  const form = new FormData();
+  form.append('file', file);
+  const res = await fetch(`${API_BASE}${path}`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${apiKey}` },
+    body: form,
+  });
+  if (res.status === 401) {
+    unauthorizedHandler?.();
+    throw new Error('Unauthorized — re-enter the API key.');
+  }
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw new Error(`Upload failed (${res.status}): ${body.slice(0, 200)}`);
+  }
+  return res.json();
+}
+
 async function request(path: string, opts: RequestInit = {}): Promise<Response> {
   // Health is public; every other endpoint requires the key.
   if (!apiKey && !path.startsWith('/api/v1/health')) {
@@ -107,8 +127,11 @@ export const api = {
   health: () => getJSON('/api/v1/health'),
   accounts: {
     list: () => getJSON('/api/v1/accounts'),
+    get: (id: string) => getJSON(`/api/v1/accounts/${id}`),
     connect: (platform: string, state: string) => postJSON('/api/v1/accounts/connect', { platform, state }),
     disconnect: (id: string) => delJSON(`/api/v1/accounts/${id}`),
+    boards: (id: string) => getJSON(`/api/v1/accounts/${id}/boards`),
+    setBoard: (id: string, selectedBoardId: string) => patchJSON(`/api/v1/accounts/${id}`, { selectedBoardId }),
   },
   posts: {
     list: (params?: { status?: string; limit?: number; offset?: number }) => {
@@ -121,6 +144,37 @@ export const api = {
     remove: (id: string) => delJSON(`/api/v1/posts/${id}`),
     publish: (id: string) => postJSON(`/api/v1/posts/${id}/publish`, {}),
     schedule: (id: string, scheduledAt: string) => postJSON(`/api/v1/posts/${id}/schedule`, { scheduledAt }),
+    cancel: (id: string) => postJSON(`/api/v1/posts/${id}/cancel`, {}),
+    deliveries: (id: string) => getJSON(`/api/v1/posts/${id}/deliveries`),
+    recentDeliveries: (limit = 50) => getJSON(`/api/v1/posts/deliveries/recent?limit=${limit}`),
+    retryDelivery: (id: string, targetId: string, confirmUncertain = false) =>
+      postJSON(`/api/v1/posts/${id}/deliveries/${targetId}/retry`, { confirmUncertain }),
+  },
+  publish: {
+    create: (body: any) => postJSON('/api/v1/publish', body),
+    get: (jobId: string) => getJSON(`/api/v1/publish/${jobId}`),
+  },
+  media: {
+    list: () => getJSON('/api/v1/media'),
+    upload: (file: File) => uploadFile('/api/v1/media', file),
+    remove: (id: string) => delJSON(`/api/v1/media/${id}`),
+  },
+  integrations: {
+    list: () => getJSON('/api/v1/integrations'),
+    get: (platform: string) => getJSON(`/api/v1/integrations/${platform}`),
+    connect: (platform: string) => postJSON(`/api/v1/integrations/${platform}/connect`, {}),
+    disconnect: (platform: string, accountId: string) => postJSON(`/api/v1/integrations/${platform}/disconnect`, { accountId }),
+  },
+  browser: {
+    status: () => getJSON('/api/v1/browser/status'),
+    profiles: () => getJSON('/api/v1/browser/profiles'),
+    createProfile: (body: any) => postJSON('/api/v1/browser/profiles', body),
+    action: (id: string, action: 'start' | 'stop' | 'reauth') => postJSON(`/api/v1/browser/profiles/${id}/${action}`, {}),
+    removeProfile: (id: string) => delJSON(`/api/v1/browser/profiles/${id}`),
+    jobs: () => getJSON('/api/v1/browser/jobs'),
+    createJob: (body: any) => postJSON('/api/v1/browser/jobs', body),
+    job: (id: string) => getJSON(`/api/v1/browser/jobs/${id}`),
+    cancelJob: (id: string) => postJSON(`/api/v1/browser/jobs/${id}/cancel`, {}),
   },
   ai: {
     generate: (body: any) => postJSON('/api/v1/ai/generate', body),
@@ -132,7 +186,7 @@ export const api = {
   calendar: () => getJSON('/api/v1/calendar'),
   queue: {
     list: () => getJSON('/api/v1/queue'),
-    retry: (id: string) => postJSON(`/api/v1/queue/retry/${id}`, {}),
+    retry: (id: string, confirmUncertain = false) => postJSON(`/api/v1/queue/retry/${id}`, { confirmUncertain }),
   },
   analytics: (from?: string, to?: string) => {
     const qs = new URLSearchParams();

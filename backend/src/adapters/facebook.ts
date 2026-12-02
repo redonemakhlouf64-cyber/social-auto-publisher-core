@@ -169,8 +169,9 @@ export class FacebookAdapter implements SocialAdapter {
     const pageAccessToken = await this.resolvePageAccessToken(input.account);
     const pageId = input.account.platformAccountId;
 
-    const body: string = input.post.body;
-    const link = this.extractLink(input.post.title);
+    const override = input.post.platformOverrides?.facebook;
+    const body: string = override?.text ?? input.post.body;
+    const link = override?.link ?? this.extractLink(input.post.title);
 
     let mediaId: string | null = null;
     if (input.media && input.media.length > 0) {

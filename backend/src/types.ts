@@ -8,6 +8,16 @@ export type Platform = 'x' | 'facebook' | 'pinterest';
 export const PLATFORMS: Platform[] = ['x', 'facebook', 'pinterest'];
 
 export type PostStatus = 'draft' | 'scheduled' | 'publishing' | 'published' | 'failed' | 'cancelled';
+export type DeliveryState =
+  | 'draft'
+  | 'scheduled'
+  | 'queued'
+  | 'processing'
+  | 'published'
+  | 'failed'
+  | 'retrying'
+  | 'cancelled'
+  | 'uncertain';
 export const POST_STATUS_VALUES: PostStatus[] = [
   'draft',
   'scheduled',
@@ -30,6 +40,21 @@ export type PublishResult = {
   rawResponse?: string | null;
   publishedAt?: string | null;
 };
+
+export type PlatformOverride = {
+  /** Platform-specific body/caption. */
+  text?: string;
+  /** Pinterest title; also used as a title where the provider supports one. */
+  title?: string;
+  /** Pinterest description. */
+  description?: string;
+  /** Destination URL for link-capable platforms. */
+  link?: string;
+  /** Pinterest board selected for this post. */
+  boardId?: string;
+};
+
+export type PlatformOverrides = Partial<Record<Platform, PlatformOverride>>;
 
 export type SocialAccount = {
   id: string;
@@ -62,6 +87,7 @@ export type Post = {
   aiGenerated: boolean;
   aiPrompt?: string | null;
   idempotencyKey: string;
+  platformOverrides?: PlatformOverrides | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -81,6 +107,8 @@ export type PostPlatformTarget = {
   retryCount: number;
   maxRetries: number;
   lastAttemptAt?: string | null;
+  uncertainAt?: string | null;
+  idempotencyKey?: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -97,6 +125,7 @@ export type PublishJob = {
   lockedBy?: string | null;
   lockedAt?: string | null;
   lastError?: string | null;
+  idempotencyKey?: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -114,6 +143,51 @@ export type Media = {
   platformVariants?: string | null; // JSON
   usageCount: number;
   createdAt: string;
+};
+
+export type DeliveryAttempt = {
+  id: string;
+  targetId: string;
+  jobId?: string | null;
+  postId: string;
+  platform: Platform;
+  attempt: number;
+  status: 'started' | 'success' | 'failed' | 'uncertain' | 'skipped';
+  errorCode?: string | null;
+  errorMessage?: string | null;
+  startedAt: string;
+  finishedAt?: string | null;
+  createdAt: string;
+};
+
+export type BrowserProfile = {
+  id: string;
+  userId: string;
+  platform: Platform;
+  accountId?: string | null;
+  label: string;
+  bridgeProfileId: string;
+  status: 'stopped' | 'starting' | 'ready' | 'reauth_required' | 'error';
+  lastCheckedAt?: string | null;
+  lastError?: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type BrowserJob = {
+  id: string;
+  userId: string;
+  profileId: string;
+  postId?: string | null;
+  targetId?: string | null;
+  kind: 'session_check' | 'verify_url';
+  status: 'pending' | 'processing' | 'completed' | 'failed' | 'uncertain' | 'cancelled';
+  bridgeJobId?: string | null;
+  resultUrl?: string | null;
+  errorCode?: string | null;
+  errorMessage?: string | null;
+  createdAt: string;
+  updatedAt: string;
 };
 
 export type MediaForPublish = {
@@ -168,6 +242,10 @@ export type Env = {
   SAP_API_KEY?: string;
   ENCRYPTION_KEY?: string;
   APP_URL?: string;
+  // Optional isolated browser bridge (disabled unless explicitly enabled).
+  BROWSER_BRIDGE_ENABLED?: string;
+  BROWSER_BRIDGE_URL?: string;
+  BROWSER_BRIDGE_SECRET?: string;
   CRON_SECRET?: string;
   DEFAULT_TIMEZONE?: string;
   DEFAULT_LOCALE?: string;
@@ -210,6 +288,8 @@ export type SocialAdapter = {
   publish(input: AdapterPublishInput): Promise<PublishResult>;
   /** Validate credentials are still usable (best effort). */
   validateCredentials?(account: SocialAccount): Promise<{ valid: boolean; reason?: string }>;
+  /** Pinterest: list boards for board selection. */
+  listBoards?(accessToken: string): Promise<Array<{ id: string; name: string }>>;
 };
 
 export type AIProvider = {

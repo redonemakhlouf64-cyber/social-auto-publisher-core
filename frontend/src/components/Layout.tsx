@@ -1,11 +1,11 @@
 import { useState } from 'react';
 import {
   LayoutDashboard, Edit3, Calendar, Users, Clock, BarChart, Settings as SettingsIcon,
-  Menu, X, Shield,
+  Menu, X, Shield, Send, Activity, Globe, BookOpen,
 } from 'lucide-react';
 import { t, LOCALE_NAMES, Locale } from '../i18n';
 
-type View = 'overview' | 'studio' | 'calendar' | 'accounts' | 'queue' | 'analytics' | 'settings';
+type View = 'overview' | 'composer' | 'studio' | 'calendar' | 'accounts' | 'deliveries' | 'queue' | 'browser' | 'analytics' | 'api' | 'settings';
 
 type Props = {
   children: React.ReactNode;
@@ -19,21 +19,29 @@ type Props = {
 
 const ICONS: Record<View, any> = {
   overview: LayoutDashboard,
+  composer: Send,
   studio: Edit3,
   calendar: Calendar,
   accounts: Users,
+  deliveries: Activity,
   queue: Clock,
+  browser: Globe,
   analytics: BarChart,
+  api: BookOpen,
   settings: SettingsIcon,
 };
 
 const LABELS: Record<View, string> = {
   overview: 'overview',
+  composer: 'composer',
   studio: 'contentStudio',
   calendar: 'calendar',
   accounts: 'accounts',
+  deliveries: 'deliveryMonitor',
   queue: 'queue',
+  browser: 'browserBridge',
   analytics: 'analytics',
+  api: 'apiDocs',
   settings: 'settings',
 };
 

@@ -1,5 +1,6 @@
 /**
- * Social Accounts: connect X, Facebook Pages, Pinterest; show status; disconnect.
+ * Social Accounts: connect X, Facebook Pages, Pinterest; show status; select a
+ * Pinterest board; disconnect.
  */
 
 import { useState, useEffect } from 'react';
@@ -9,8 +10,8 @@ import { t } from '../i18n';
 import { Platform } from '../types';
 
 type Locale = 'en' | 'ar' | 'fr' | 'de';
-
-type Account = { id: string; platform: Platform; platformAccountName?: string | null; isActive: boolean; connectedAt: string };
+type Account = { id: string; platform: Platform; platformAccountName?: string | null; isActive: boolean; connectedAt: string; metadata?: string | null };
+type Board = { id: string; name: string };
 
 const PLATFORM_LABELS: Record<Platform, string> = {
   x: 'X / Twitter',
@@ -18,11 +19,23 @@ const PLATFORM_LABELS: Record<Platform, string> = {
   pinterest: 'Pinterest',
 };
 
+function selectedBoardFromMetadata(metadata?: string | null): string {
+  if (!metadata) return '';
+  try {
+    const parsed = JSON.parse(metadata) as Record<string, unknown>;
+    return typeof parsed.selectedBoardId === 'string' ? parsed.selectedBoardId : '';
+  } catch {
+    return '';
+  }
+}
+
 export default function Accounts({ locale }: { locale: Locale }) {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [connecting, setConnecting] = useState<Platform | null>(null);
+  const [boards, setBoards] = useState<Record<string, Board[]>>({});
+  const [boardValues, setBoardValues] = useState<Record<string, string>>({});
 
   useEffect(() => {
     let cancelled = false;
@@ -30,14 +43,32 @@ export default function Accounts({ locale }: { locale: Locale }) {
       try {
         setLoading(true);
         const data = await api.accounts.list();
-        setAccounts(data.accounts || []);
+        if (cancelled) return;
+        const list: Account[] = data.accounts || [];
+        setAccounts(list);
+        const values: Record<string, string> = {};
+        for (const a of list) values[a.id] = selectedBoardFromMetadata(a.metadata);
+        setBoardValues(values);
+
+        const pinterest = list.filter((a) => a.platform === 'pinterest');
+        const loaded = await Promise.all(
+          pinterest.map(async (a) => {
+            try {
+              const res = await api.accounts.boards(a.id);
+              return [a.id, res.boards || []] as const;
+            } catch {
+              return [a.id, []] as const;
+            }
+          }),
+        );
+        if (!cancelled) setBoards(Object.fromEntries(loaded));
       } catch (err: any) {
-        setError(err.message);
+        if (!cancelled) setError(err.message);
       } finally {
         if (!cancelled) setLoading(false);
       }
-      return () => { cancelled = true; };
     })();
+    return () => { cancelled = true; };
   }, [locale]);
 
   const handleConnect = async (platform: Platform) => {
@@ -59,7 +90,16 @@ export default function Accounts({ locale }: { locale: Locale }) {
     if (!window.confirm(t(locale, 'disconnect'))) return;
     try {
       await api.accounts.disconnect(id);
-      setAccounts(accounts.filter((a) => a.id !== id));
+      setAccounts((prev) => prev.filter((a) => a.id !== id));
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
+  const selectBoard = async (accountId: string, boardId: string) => {
+    setBoardValues((prev) => ({ ...prev, [accountId]: boardId }));
+    try {
+      await api.accounts.setBoard(accountId, boardId);
     } catch (err: any) {
       setError(err.message);
     }
@@ -89,7 +129,7 @@ export default function Accounts({ locale }: { locale: Locale }) {
                     onClick={() => handleConnect(p)}
                     disabled={connecting === p}
                   >
-                    {connected ? t(locale, 'disconnect') : t(locale, { x: 'connectX', facebook: 'connectFacebook', pinterest: 'connectPinterest' }[p])}
+                    {connected ? 'Connect another' : t(locale, { x: 'connectX', facebook: 'connectFacebook', pinterest: 'connectPinterest' }[p])}
                   </Button>
                 </Card>
               );
@@ -101,10 +141,26 @@ export default function Accounts({ locale }: { locale: Locale }) {
             <div className="space-y-2">
               {accounts.length ? (
                 accounts.map((a) => (
-                  <div key={a.id} className="flex items-center justify-between p-2 bg-gray-50 rounded">
+                  <div key={a.id} className="flex flex-col gap-2 rounded bg-gray-50 p-2 sm:flex-row sm:items-center sm:justify-between">
                     <div>
                       <div className="text-sm font-medium">{a.platformAccountName ?? a.platform}</div>
                       <div className="text-xs text-gray-500">{a.platform} • {new Date(a.connectedAt).toLocaleDateString()}</div>
+                      {a.platform === 'pinterest' && (
+                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                          <label className="text-xs font-medium text-gray-600">Default board</label>
+                          <select
+                            value={boardValues[a.id] ?? ''}
+                            onChange={(e) => selectBoard(a.id, e.target.value)}
+                            className="rounded border border-gray-300 bg-white px-2 py-1 text-xs text-gray-900"
+                          >
+                            <option value="">Select a board</option>
+                            {(boards[a.id] || []).map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                          </select>
+                          {(boards[a.id] || []).length === 0 && (
+                            <span className="text-xs text-amber-700">No boards loaded; customize the board in the Composer.</span>
+                          )}
+                        </div>
+                      )}
                     </div>
                     <Button variant="danger" size="sm" onClick={() => handleDisconnect(a.id)}>
                       {t(locale, 'disconnect')}

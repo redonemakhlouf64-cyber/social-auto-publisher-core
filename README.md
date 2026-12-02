@@ -2,7 +2,7 @@
 
 Centralized, AI-powered social media publishing platform. Generate, edit, approve, schedule, publish, and monitor content across **X / Twitter**, **Facebook Pages**, and **Pinterest** from one dashboard and one REST API — self-hosted on **Cloudflare Workers + D1 + R2 + Queues**.
 
-> **Status:** Under active development. Core adapters, AI engine, scheduling, REST API, dashboard, tests, and CI/CD are implemented. See [Deployment status](#deployment-status) and [Remaining blockers](#remaining-blockers).
+> **Status:** Unified publishing, per-platform deliveries, media upload, integrations status, delivery monitor, and an optional isolated browser bridge are implemented on the `integration/research-and-secure-browser-bridge` branch. They are not merged or deployed yet. See [Deployment status](#deployment-status) and [docs/IMPLEMENTATION_STATUS.md](./docs/IMPLEMENTATION_STATUS.md).
 
 ## Supported networks (official APIs only)
 
@@ -25,6 +25,12 @@ No browser-login simulation. No aggregator middleman. You bring your own develop
                                    │  • Scheduler + cron      │
                                    └──────────┬───────────────┘
                                               │ D1 / R2 / Queues
+                          optional separate service
+                          ┌──────────────────▼──────────────────┐
+                          │ Node + Playwright browser bridge    │
+                          │ isolated profiles · session checks  │
+                          │ disabled by default · HMAC-signed   │
+                          └─────────────────────────────────────┘
                                   ┌───────────▼───────────────┐
                                   │  D1 (posts, accounts,     │
                                   │   jobs, logs, settings)   │
@@ -43,16 +49,24 @@ No browser-login simulation. No aggregator middleman. You bring your own develop
 - **Background:** Cloudflare Queues + Cron Triggers, retry with exponential backoff, idempotent publishing.
 - **Frontend:** React + TypeScript, responsive dashboard, English + Arabic (RTL).
 
-## Repository research & code reuse
+## Reference repository research
 
-Before writing code, I investigated mature open-source social publishers:
+The requested references were reviewed directly and recorded in
+[docs/REFERENCE_REPOSITORIES_ANALYSIS.md](./docs/REFERENCE_REPOSITORIES_ANALYSIS.md):
 
-- **social0-oss** (`Abhishek-B-R/social0-oss`) — Cloudflare-native, TypeScript/React, supports X (OAuth 1.0a), Facebook Pages (Meta OAuth), Pinterest (OAuth). AGPL-3.0.
-- **letmepost.dev** (`letmepost/letmepost.dev`) — Apache 2.0, idempotent publishing, transparent errors, X / Facebook Pages / Pinterest.
-- **chentaymane/Postly** — AGPL-3.0, Vercel + Neon (not Cloudflare).
-- **trypostit/trypost** — AGPL-3.0, PHP/Laravel + Vue (not Cloudflare).
+- **FreeSurf Post** (MIT): multi-platform request shape, per-platform results,
+  partial success, media pipeline. Its hosted Bundle.social publishing
+  dependency was not imported.
+- **OpenPublish** (AGPL-3.0): per-platform content JSON, independent delivery
+  status, retries, token state, URL guard. Treated as reference-only; no AGPL
+  source was copied into this MIT project.
+- **Crossposter** (MIT): isolated persistent browser profiles, explicit sign-in,
+  session checks and verification. No personal Chrome cookies or browser
+  publishing scripts were copied.
 
-**Decision:** This project is written from scratch under the **MIT** license. Architectural ideas (platform registry, adapter interface, idempotent jobs, presign→upload media flow) were inspired by the references above; no AGPL-licensed source was copied, to keep this project permissively licensed and safe for commercial self-hosting.
+The unified engine, delivery tracking, and bridge were implemented independently
+with tests. Browser automation is limited to optional session/URL verification;
+official APIs remain the publishing path.
 
 ## Getting started
 
@@ -144,19 +158,24 @@ Base path: `/api/v1`
 | POST | `/api/v1/accounts/connect` | Start OAuth connection for a platform |
 | GET | `/api/v1/auth/:platform/callback` | OAuth callback |
 | DELETE | `/api/v1/accounts/:id` | Disconnect an account |
-| POST | `/api/v1/posts` | Create a post (draft) |
+| POST | `/api/v1/media` | Upload an image to R2 (multipart) |
+| GET | `/api/v1/media` | List uploaded media |
+| POST | `/api/v1/posts` | Create a unified draft/scheduled post |
 | GET | `/api/v1/posts` | List posts |
-| GET | `/api/v1/posts/:id` | Get a post |
-| PATCH | `/api/v1/posts/:id` | Update a post |
-| DELETE | `/api/v1/posts/:id` | Delete a post |
+| GET | `/api/v1/posts/:id/deliveries` | Per-platform delivery status and attempts |
 | POST | `/api/v1/posts/:id/publish` | Publish immediately |
 | POST | `/api/v1/posts/:id/schedule` | Schedule for later |
+| POST | `/api/v1/posts/:id/cancel` | Cancel pending deliveries |
+| POST | `/api/v1/publish` | Create + publish in one call |
+| GET | `/api/v1/integrations` | Platform configuration/status |
+| GET | `/api/v1/accounts/:id/boards` | Pinterest board selection |
 | GET | `/api/v1/calendar` | Publishing calendar |
 | GET | `/api/v1/queue` | Publish queue status |
 | GET | `/api/v1/analytics` | Engagement metrics |
+| GET | `/api/v1/browser/status` | Optional browser bridge status |
 | GET | `/api/v1/health` | Health check |
 
-All write endpoints require authentication (`Authorization: Bearer <SAP_API_KEY>` or session cookie). Secret tokens are never returned in API responses.
+All write endpoints require authentication (`Authorization: Bearer <SAP_API_KEY>` or session cookie). Secret tokens are never returned in API responses. Full request/response examples are in [docs/API.md](./docs/API.md).
 
 ## Security
 
@@ -172,7 +191,7 @@ See [SECURITY.md](./SECURITY.md) for the full policy and how to report vulnerabi
 
 ## Dashboard
 
-Sections: Overview, Content Studio (AI generator, editor, image preview, hashtags, per-platform previews), Publishing Calendar (daily/weekly/monthly), Social Accounts, Publishing Queue, Analytics, Settings.
+Sections: Overview, Composer (multi-platform, overrides, media upload, schedule/publish), Content Studio (AI), Publishing Calendar, Social Accounts (Pinterest board selection), Delivery Monitor, Publishing Queue, Browser Bridge (optional), Analytics, API Docs, Settings.
 
 Locales: English (default), Arabic (RTL), French, German.
 
@@ -181,11 +200,13 @@ Locales: English (default), Arabic (RTL), French, German.
 - Public URL: **https://social-auto-publisher-core.makhloufmohssine43.workers.dev**
 - GitHub repository: ✅ `https://github.com/redonemakhlouf64-cyber/social-auto-publisher-core` (`main`)
 - Deployment: ✅ manual **Deploy to Cloudflare** workflow is green (Worker, assets, D1 migrations, runtime secret sync, health check).
-- Backend checks: ✅ typecheck, lint, 63/63 tests passing in CI.
-- Frontend checks: ✅ typecheck, lint, tests, production build passing in CI.
-- Dashboard: ✅ HTML, JS and CSS load from the Worker with HTTP 200.
+- Backend checks: ✅ typecheck, lint, 71/71 local tests pass (63 original + 8 new unified publishing).
+- Frontend checks: ✅ typecheck, lint, 11/11 tests, production build pass locally.
+- Browser bridge checks: ✅ 6/6 Node tests pass (HMAC/replay, URL allow-list, profile isolation, restart recovery).
+- Dashboard: ✅ production shell from `main` verified. New Composer/Delivery Monitor/Browser Bridge/API Docs views are implemented on the branch and pass local typecheck/lint/build; they are **not deployed**.
 - API: ✅ `/api/v1/health`, auth (401 without key, 200 with key), accounts, calendar, posts, queue, analytics, and AI provider status verified against production.
-- Database: ✅ remote D1 has all 11 tables and `0001_initial.sql` recorded in `d1_migrations`; multi-parameter D1 binding bug fixed and verified.
+- Database: ✅ remote D1 has `0001_initial.sql`. Migration `0002_unified_publishing.sql` is created and validated against a local SQLite copy; it is **not applied remotely**.
+- Deployment: ⏸ Not run for this branch. `main` remains the last deployed revision; deploy requires explicit authorization.
 - R2: ✅ write → read → delete probe succeeds against `social-auto-publisher-core-media`.
 - Queue: ✅ `social-publish-queue` has the Worker as both producer and consumer.
 - Cron: ✅ `*/5 * * * *` trigger installed and observed running with no errors.
@@ -209,8 +230,9 @@ migrations, and post-deploy verification.
    Then run **Deploy to Cloudflare** to sync the new secrets and use **Social Accounts → Connect**.
 2. **AI provider key:** add one of `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY` as a GitHub Secret and redeploy. Until then `/api/v1/ai/*` returns a clear `AI_PROVIDER_NOT_CONFIGURED` error.
 3. **Meta/Pinterest app review:** some Pages/Pinterest permissions require review before publishing to accounts other than your own.
-4. **Media upload UI/API:** the R2 bucket and Worker media reads are verified, but the dashboard does not yet expose a media upload endpoint; posts can reference existing media records.
-5. **wrangler on Android arm64:** `workerd` is not compiled for Android arm64, so deploy through GitHub Actions Linux runners.
+4. **Media upload:** implemented on the branch with R2 storage and Composer UI. Production verification requires a deployment.
+5. **Optional browser bridge:** run the separate service only if session verification is genuinely needed; see [docs/BROWSER_BRIDGE.md](./docs/BROWSER_BRIDGE.md). It is disabled by default.
+6. **wrangler on Android arm64:** `workerd` is not compiled for Android arm64, so deploy through GitHub Actions Linux runners.
 
 ## Exact next steps for connecting social accounts
 

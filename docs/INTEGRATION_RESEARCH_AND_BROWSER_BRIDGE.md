@@ -2,6 +2,12 @@
 
 Date: 2026-12-02
 
+> **Implementation status:** the unified API, delivery tracking, media upload,
+> dashboard views, and optional isolated browser bridge are implemented on
+> `integration/research-and-secure-browser-bridge`. See
+> [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md) for exact verification
+> and blockers. The sections below retain the original design rationale.
+
 ## Scope
 
 This project already has a Cloudflare-native publishing core:
