@@ -15,6 +15,8 @@ import { Database } from './db';
 import { AdapterRegistry } from './adapters/registry';
 import type { Env } from './types';
 
+const API_PREFIX = '/api/v1';
+
 const handler = {
   async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
@@ -32,15 +34,15 @@ const handler = {
       });
     }
 
-    // Health
-    if (url.pathname === '/health' || url.pathname === '/api/v1/health') {
-      const r = await createV1Router(env).handle(request, { params: {} });
-      return r;
+    // Health (short alias and canonical versioned path)
+    if (url.pathname === '/health' || url.pathname === `${API_PREFIX}/health`) {
+      return createV1Router(env).handle(request, { params: {} }, '/health');
     }
 
-    // API routes
-    if (url.pathname.startsWith('/api/v1')) {
-      return createV1Router(env).handle(request, { params: {} });
+    // API routes: strip the version prefix before matching the v1 router.
+    if (url.pathname === API_PREFIX || url.pathname.startsWith(`${API_PREFIX}/`)) {
+      const path = url.pathname.slice(API_PREFIX.length) || '/';
+      return createV1Router(env).handle(request, { params: {} }, path);
     }
 
     // Serve the built React dashboard for non-API requests.

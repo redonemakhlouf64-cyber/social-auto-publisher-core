@@ -1,27 +1,33 @@
 /**
  * Minimal regex-based router for the Worker.
  * Supports GET/POST/PATCH/DELETE with path params like /:id.
+ *
+ * Mounting is prefix-aware: `use('/accounts', router)` copies the child
+ * routes under the prefix. `handle()` can be given an explicit pathname so a
+ * parent can strip a version prefix (e.g. `/api/v1`) before matching.
  */
 
 export type RouteHandler = (req: Request, ctx: { params: Record<string, string> }) => Promise<Response> | Response;
 
-export class Router {
-  private routes: Array<{ method: string; regex: RegExp; keys: string[]; handler: RouteHandler }> = [];
+type Route = { method: string; regex: RegExp; keys: string[]; handler: RouteHandler };
 
-  use(path: string, sub: Router): void {
+const REGEX_SPECIAL = /[.*+?^${}()|[\]\\]/g;
+
+export class Router {
+  private routes: Route[] = [];
+
+  use(prefix: string, sub: Router): void {
+    const mount = prefix.replace(/\/+$/, '');
+    const escapedMount = mount.replace(REGEX_SPECIAL, '\\$&');
     for (const route of sub.routes) {
-      const regex = new RegExp(`^${path}${route.regex.source.slice(1)}`);
+      // Child regexes start with `^`; keep everything after it so the mount
+      // prefix is prepended exactly once.
+      const regex = new RegExp(`^${escapedMount}${route.regex.source.slice(1)}`);
       this.routes.push({
         method: route.method,
         regex,
         keys: route.keys,
-        handler: async (req, ctx) => {
-          const m = req.url.match(regex);
-          if (!m) return sub.handle(req, { ...ctx, params: {} });
-          const params: Record<string, string> = {};
-          route.keys.forEach((k, i) => { params[k] = m[i + 1]; });
-          return sub.handle(req, { ...ctx, params });
-        },
+        handler: route.handler,
       });
     }
   }
@@ -37,9 +43,12 @@ export class Router {
   patch(path: string, handler: RouteHandler): void { this.route('PATCH', path, handler); }
   delete(path: string, handler: RouteHandler): void { this.route('DELETE', path, handler); }
 
-  async handle(req: Request, ctx: { params: Record<string, string> } = { params: {} }): Promise<Response> {
-    const url = new URL(req.url);
-    const pathname = url.pathname;
+  async handle(
+    req: Request,
+    ctx: { params: Record<string, string> } = { params: {} },
+    pathnameOverride?: string,
+  ): Promise<Response> {
+    const pathname = pathnameOverride ?? new URL(req.url).pathname;
     for (const route of this.routes) {
       if (route.method !== req.method && !(route.method === 'GET' && req.method === 'HEAD')) continue;
       const m = pathname.match(route.regex);
@@ -53,15 +62,18 @@ export class Router {
 }
 
 function pathToRegex(path: string, keys: string[]): RegExp {
+  // Normalize leading/trailing slashes so `/`, `''`, `/health/` all produce
+  // a single canonical pattern instead of double slashes.
+  const trimmed = path.replace(/^\/+|\/+$/g, '');
+  const parts = trimmed === '' ? [] : trimmed.split('/');
   let pattern = '^';
-  const parts = path.split('/');
   for (const part of parts) {
     pattern += '/';
     if (part.startsWith(':')) {
       keys.push(part.slice(1));
       pattern += '([^/]+)';
     } else {
-      pattern += part.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+      pattern += part.replace(REGEX_SPECIAL, '\\$&');
     }
   }
   pattern += '/?$';
