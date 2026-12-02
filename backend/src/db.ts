@@ -58,10 +58,12 @@ export class Database {
   /* ------------------------------------------------------------------ */
 
   async query(sql: string, params: unknown[] = []): Promise<D1Result> {
-    let stmt: D1PreparedStatement = this.db.prepare(sql);
-    for (const p of params) {
-      stmt = stmt.bind(p);
-    }
+    // D1 bindings are not incremental: bind() returns a new statement with the
+    // provided values. Calling bind() once per parameter would replace the
+    // previous bindings, so queries with two or more placeholders failed with
+    // "Wrong number of parameter bindings". Bind all values in one call.
+    const prepared: D1PreparedStatement = this.db.prepare(sql);
+    const stmt = params.length > 0 ? prepared.bind(...params) : prepared;
     return stmt.run();
   }
 

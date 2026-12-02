@@ -60,10 +60,46 @@ export function errorResponse(err: unknown): Response {
     return json({ error: { code: err.code, message: err.message, details: err.details } }, err.statusCode);
   }
   if (err instanceof Error) {
+    // Missing AI credentials are a configuration problem, not a crash. Return
+    // a clear, actionable response instead of a generic 500.
+    if (err.name === 'NotConfiguredProviderError') {
+      return json({ error: { code: 'AI_PROVIDER_NOT_CONFIGURED', message: err.message } }, 503);
+    }
+    if (err.name === 'AIProviderError') {
+      const status = (err as Error & { statusCode?: number }).statusCode;
+      const httpStatus = status && status >= 400 && status < 600 ? status : 502;
+      return json(
+        { error: { code: 'AI_PROVIDER_ERROR', message: 'The AI provider request failed. Check the provider key and try again.' } },
+        httpStatus,
+      );
+    }
+    const validation = validationMessage(err.message);
+    if (validation) {
+      return json({ error: { code: 'VALIDATION_ERROR', message: validation } }, 400);
+    }
     // Never leak stack traces or internal details to the client.
     return json({ error: { code: 'INTERNAL_ERROR', message: 'An unexpected error occurred.' } }, 500);
   }
   return json({ error: { code: 'INTERNAL_ERROR', message: 'An unexpected error occurred.' } }, 500);
+}
+
+function validationMessage(message: string): string | null {
+  switch (message) {
+    case 'MISSING_TOPIC_OR_PLATFORM':
+      return 'topic and platform are required.';
+    case 'MISSING_PLATFORM':
+      return 'platform is required.';
+    case 'MISSING_TOPIC':
+      return 'topic is required.';
+    case 'MISSING_ORIGINAL_OR_PLATFORM':
+      return 'original and platform are required.';
+    case 'MISSING_ARTICLE':
+      return 'article is required.';
+    case 'UNKNOWN_GENERATE_TYPE':
+      return 'Unknown generate type.';
+    default:
+      return null;
+  }
 }
 
 export function corsHeaders(origin?: string): Record<string, string> {
