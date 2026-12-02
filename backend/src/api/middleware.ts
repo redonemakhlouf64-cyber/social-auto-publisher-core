@@ -73,6 +73,9 @@ export function errorResponse(err: unknown): Response {
         httpStatus,
       );
     }
+    if (err.name === 'AdapterError') {
+      return adapterErrorResponse(err as Error & { code?: string });
+    }
     const validation = validationMessage(err.message);
     if (validation) {
       return json({ error: { code: 'VALIDATION_ERROR', message: validation } }, 400);
@@ -81,6 +84,31 @@ export function errorResponse(err: unknown): Response {
     return json({ error: { code: 'INTERNAL_ERROR', message: 'An unexpected error occurred.' } }, 500);
   }
   return json({ error: { code: 'INTERNAL_ERROR', message: 'An unexpected error occurred.' } }, 500);
+}
+
+function adapterErrorResponse(err: Error & { code?: string }): Response {
+  switch (err.code) {
+    case 'NOT_CONFIGURED':
+      // Message is authored by us and names the missing credential, never a value.
+      return json({ error: { code: 'PLATFORM_NOT_CONFIGURED', message: err.message } }, 503);
+    case 'RATE_LIMIT':
+      return json(
+        { error: { code: 'PLATFORM_RATE_LIMITED', message: 'The platform rate-limited this request. Retry later.' } },
+        429,
+      );
+    case 'CREDENTIALS_ERROR':
+      return json(
+        { error: { code: 'PLATFORM_CREDENTIALS_INVALID', message: 'The connected account credentials are invalid or expired. Reconnect the account.' } },
+        401,
+      );
+    case 'EMPTY_POST':
+    case 'NO_MEDIA':
+    case 'NO_MEDIA_URL':
+      return json({ error: { code: 'VALIDATION_ERROR', message: err.message } }, 400);
+    default:
+      // Never echo raw platform responses; they can contain account details.
+      return json({ error: { code: 'PLATFORM_ERROR', message: 'The platform API request failed.' } }, 502);
+  }
 }
 
 function validationMessage(message: string): string | null {
