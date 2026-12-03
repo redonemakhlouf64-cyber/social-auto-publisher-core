@@ -230,12 +230,12 @@ All must pass (verified: 112 backend, 11 frontend, 6 bridge tests pass).
 3. Preflight token *read* scopes (D1, R2, Queues, Workers Scripts)
 4. Install Wrangler
 5. **Apply D1 migrations** (0002, 0003)
-6. Verify both migrations appear in `d1 migrations list --remote`
+6. Verify both migrations appear in the applied `d1_migrations` ledger (`d1 execute --json`)
 7. No Worker deploy; no secret writes
 
 **Gate 2 (`deploy` job — environment `production-worker`, `needs: [migrate]`):**
 1. Pause for a **second, independent** owner approval
-2. Re-read `d1 migrations list --remote`; refuse to deploy if 0002/0003 missing
+2. Re-read the applied `d1_migrations` ledger (`d1 execute --json`); refuse to deploy if 0002/0003 missing
 3. Verify backend (typecheck, lint, test)
 4. Build frontend (install, typecheck, lint, test, build)
 5. Deploy Worker: `wrangler deploy --config ./wrangler.toml --minify`
