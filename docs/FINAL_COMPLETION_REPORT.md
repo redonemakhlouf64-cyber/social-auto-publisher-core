@@ -4,7 +4,8 @@
 **Latest `origin/main` at start of pass:** `7d9fe5e` (Add final operational
 validation)
 **Working branch:** `fix/deployment-approval-gates`
-**PR:** opened against `main` from that branch (not merged)
+**PR:** [#2](https://github.com/redonemakhlouf64-cyber/social-auto-publisher-core/pull/2)
+against `main` (open, not merged)
 **Production actions performed:** **none**
 
 ---
