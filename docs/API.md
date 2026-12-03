@@ -2,14 +2,16 @@
 
 Base URL: `https://<worker-host>/api/v1`
 
-All endpoints except `GET /health` require:
+All endpoints except `GET /health` and the public auth probes require one of:
 
 ```http
 Authorization: Bearer <SAP_API_KEY>
 ```
 
-The key is stored as a Worker secret. It is never returned by the API and must
-never be embedded in frontend source or URLs.
+or a valid owner session cookie. Dashboard browsers use the session cookie plus
+`X-CSRF-Token` on unsafe methods. The API key is stored as a Worker secret. It
+is never returned by the API and must never be embedded in frontend source or
+URLs. Never paste a key into a query string or issue tracker.
 
 ## Error format
 
@@ -37,6 +39,10 @@ stack traces are not returned. Common codes:
 | `UNCERTAIN_DELIVERY` | 409 | Retrying may duplicate a post; confirm explicitly |
 | `FILE_TOO_LARGE` | 413 | Image exceeds 10 MB |
 | `PLATFORM_RATE_LIMITED` | 429 | Provider rate limit; retry later |
+| `RATE_LIMITED` | 429 | Authentication/API rate limit; retry later |
+| `CSRF_REQUIRED` | 403 | Cookie-authenticated write lacked a valid CSRF token |
+| `INVALID_CREDENTIALS` | 401 | Generic login failure (does not reveal which field failed) |
+| `MISSING_TARGETS` | 400 | A draft has no destination yet; attach an account first |
 | `PLATFORM_NOT_CONFIGURED` | 503 | Missing developer credentials |
 | `BROWSER_BRIDGE_DISABLED` | 503 | Optional bridge is disabled |
 
@@ -50,6 +56,26 @@ stack traces are not returned. Common codes:
   "checks": { "database": "ok", "r2": "ok", "queue": "ok" }
 }
 ```
+
+## Owner authentication
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/auth/admin/session` | Public `{authenticated, passwordConfigured}` probe |
+| POST | `/auth/admin/setup` | First-time password setup; requires Bearer `SAP_API_KEY` |
+| POST | `/auth/admin/login` | `{email,password}`; sets session + CSRF cookies |
+| POST | `/auth/admin/logout` | Revokes the current session; session + CSRF |
+| POST | `/auth/admin/reset` | Emergency reset; Bearer `SAP_API_KEY`; revokes all sessions |
+| PATCH | `/auth/admin/password` | Change password; session + CSRF + `currentPassword` |
+
+Passwords must be at least 12 characters and include three of: lowercase,
+uppercase, number, symbol. Login is limited per IP and per account. Tokens and
+password hashes are never returned. Setup is unavailable after the first
+credential exists; use reset or the authenticated password-change endpoint.
+
+Cookie-authenticated unsafe requests must echo the readable `sap_csrf` cookie in
+`X-CSRF-Token`. The session cookie itself is HttpOnly. Browser clients must send
+credentials with same-origin requests.
 
 ## Accounts
 

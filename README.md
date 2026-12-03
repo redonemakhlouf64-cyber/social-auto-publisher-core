@@ -175,7 +175,7 @@ Base path: `/api/v1`
 | GET | `/api/v1/browser/status` | Optional browser bridge status |
 | GET | `/api/v1/health` | Health check |
 
-All write endpoints require authentication (`Authorization: Bearer <SAP_API_KEY>` or session cookie). Secret tokens are never returned in API responses. Full request/response examples are in [docs/API.md](./docs/API.md).
+All write endpoints require authentication. Dashboard users sign in with the owner email/password and receive a revocable HttpOnly session cookie; API clients may continue using `Authorization: Bearer <SAP_API_KEY>`. Cookie-authenticated writes require the CSRF header. Secret tokens are never returned in API responses. First-run setup, credential readiness, and live-publish approval steps are in [docs/PHASE3_ACTIVATION.md](./docs/PHASE3_ACTIVATION.md). Full request/response examples are in [docs/API.md](./docs/API.md).
 
 ## Security
 

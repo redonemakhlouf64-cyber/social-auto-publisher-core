@@ -105,6 +105,10 @@ export function postsRoutes(env: Env) {
       const post = await svc.getPost(ctx.params.id);
       if (!post || post.userId !== c.userId) throw new ApiError(404, 'NOT_FOUND', 'Post not found.');
       if (post.status === 'cancelled') throw new ApiError(409, 'POST_CANCELLED', 'Cancelled posts cannot be published.');
+      const targets = await c.db.listTargetsByPost(post.id);
+      if (targets.length === 0) {
+        throw new ApiError(400, 'MISSING_TARGETS', 'Attach at least one platform account before publishing.');
+      }
       const result = await svc.publishNow(ctx.params.id, c.userId);
       if (result.blocked) {
         throw new ApiError(
@@ -131,6 +135,10 @@ export function postsRoutes(env: Env) {
       if (!post || post.userId !== c.userId) throw new ApiError(404, 'NOT_FOUND', 'Post not found.');
       if (post.status === 'published' || post.status === 'publishing' || post.status === 'cancelled') {
         throw new ApiError(409, 'POST_LOCKED', 'This post can no longer be scheduled.');
+      }
+      const targets = await c.db.listTargetsByPost(post.id);
+      if (targets.length === 0) {
+        throw new ApiError(400, 'MISSING_TARGETS', 'Attach at least one platform account before scheduling.');
       }
       await svc.updatePost(ctx.params.id, { status: 'scheduled', scheduledAt: body.scheduledAt });
       const jobIds = await scheduler(c.db).createJobsForPost(ctx.params.id);

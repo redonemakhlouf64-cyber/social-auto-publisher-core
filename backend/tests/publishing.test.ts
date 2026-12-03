@@ -131,13 +131,22 @@ describe('unified publishing', () => {
     expect(input.scheduledAt).toBe(at);
   });
 
-  it('requires an image and board for Pinterest', async () => {
+  it('allows an incomplete Pinterest draft but requires media and a board when scheduling', async () => {
     seed(db, [account('pinterest', 'acc-pin')]);
+    const draft = await normalisePostPayload(db, 'owner', {
+      text: 'Pin',
+      platforms: ['pinterest'],
+      platformOverrides: { pinterest: { boardId: 'board-1' } },
+      status: 'draft',
+    });
+    expect(draft.status).toBe('draft');
+
     await expect(
       normalisePostPayload(db, 'owner', {
         text: 'Pin',
         platforms: ['pinterest'],
         platformOverrides: { pinterest: { boardId: 'board-1' } },
+        scheduledAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
       }),
     ).rejects.toMatchObject({ code: 'PLATFORM_VALIDATION' });
   });

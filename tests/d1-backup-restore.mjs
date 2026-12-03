@@ -120,10 +120,11 @@ try {
     'backend/migrations/0001_initial.sql',
     'backend/migrations/0002_unified_publishing.sql',
     'backend/migrations/0003_rate_limits.sql',
+    'backend/migrations/0004_admin_auth.sql',
   ]) {
     source.exec(readFileSync(join(root, migration), 'utf8'));
   }
-  check('migrations 0001-0003 apply to a fresh database', true);
+  check('migrations 0001-0004 apply to a fresh database', true);
 
   // Deterministic fixture rows covering every table and both new migrations.
   source.exec(`
@@ -159,6 +160,11 @@ try {
       VALUES ('bj1', 'u1', 'bp1', 'p1', 't1', 'session_check', 'pending');
     INSERT INTO rate_limits (bucket, window_start, count, expires_at)
       VALUES ('bucket-1', 100, 2, 200);
+    INSERT INTO admin_credentials (user_id, email, password_hash)
+      VALUES ('u1', 'u1@example.test', 'pbkdf2-sha256$600000$fixture-salt$fixture-hash');
+    INSERT INTO admin_sessions
+      (id, user_id, csrf_hash, created_at, last_seen_at, expires_at)
+      VALUES ('as1', 'u1', 'csrf-hash', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T12:00:00Z');
   `);
   check('fixture data inserted across all tables', true);
 
@@ -177,8 +183,8 @@ try {
   check('dump contains CREATE TABLE statements', /CREATE TABLE/.test(dump));
   check('dump contains INSERT statements', /INSERT INTO/.test(dump));
   check(
-    'dump contains 0002/0003 objects',
-    /delivery_attempts/.test(dump) && /rate_limits/.test(dump)
+    'dump contains 0002/0003/0004 objects',
+    /delivery_attempts/.test(dump) && /rate_limits/.test(dump) && /admin_credentials/.test(dump)
   );
   check(
     'dump contains fixture rows',

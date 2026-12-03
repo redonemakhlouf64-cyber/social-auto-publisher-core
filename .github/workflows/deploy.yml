@@ -124,13 +124,13 @@ jobs:
           echo "=== Verifying Applied Migrations ==="
           applied="$(wrangler d1 execute social-auto-publisher-core --remote --config ./wrangler.toml --json --command "SELECT name FROM d1_migrations ORDER BY id")"
           printf '%s\n' "$applied"
-          for migration in 0002_unified_publishing.sql 0003_rate_limits.sql; do
+          for migration in 0002_unified_publishing.sql 0003_rate_limits.sql 0004_admin_auth.sql; do
             if ! printf '%s' "$applied" | grep -Fq "\"$migration\""; then
               echo "::error::Expected migration $migration was not found in d1_migrations."
               exit 1
             fi
           done
-          echo "Migrations 0002 and 0003 confirmed applied."
+          echo "Migrations 0002, 0003, and 0004 confirmed applied."
 
   # =========================================================================
   # GATE 2: Deploy Worker, sync secrets, run smoke tests.
@@ -166,7 +166,7 @@ jobs:
         run: |
           applied="$(wrangler d1 execute social-auto-publisher-core --remote --config ./wrangler.toml --json --command "SELECT name FROM d1_migrations ORDER BY id")"
           printf '%s\n' "$applied"
-          for migration in 0002_unified_publishing.sql 0003_rate_limits.sql; do
+          for migration in 0002_unified_publishing.sql 0003_rate_limits.sql 0004_admin_auth.sql; do
             if ! printf '%s' "$applied" | grep -Fq "\"$migration\""; then
               echo "::error::Migration $migration is not applied; refusing to deploy the Worker."
               exit 1

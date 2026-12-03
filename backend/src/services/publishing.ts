@@ -167,21 +167,31 @@ export async function assertMediaOwned(db: Database, userId: string, mediaIds: s
 function resolveTargets(
   payload: Record<string, unknown>,
   accounts: SocialAccount[],
+  opts: { allowEmpty?: boolean } = {},
 ): Array<{ accountId: string; platform: Platform; scheduledAt: string | null }> {
   const active = accounts.filter((a) => a.isActive);
   const rawTargets: RawTarget[] = [];
 
   if (payload.targets !== undefined) {
-    if (!Array.isArray(payload.targets) || payload.targets.length === 0) {
+    if (!Array.isArray(payload.targets)) {
+      bad('INVALID_TARGETS', 'targets must be an array.');
+    }
+    if (payload.targets.length === 0) {
+      if (opts.allowEmpty) return [];
       bad('MISSING_TARGETS', 'At least one target is required.');
     }
     rawTargets.push(...(payload.targets as RawTarget[]));
   } else if (payload.platforms !== undefined) {
-    if (!Array.isArray(payload.platforms) || payload.platforms.length === 0) {
+    if (!Array.isArray(payload.platforms)) {
+      bad('INVALID_PLATFORMS', 'platforms must be an array.');
+    }
+    if (payload.platforms.length === 0) {
+      if (opts.allowEmpty) return [];
       bad('MISSING_TARGETS', 'At least one platform is required.');
     }
     for (const platform of payload.platforms) rawTargets.push({ platform });
   } else {
+    if (opts.allowEmpty) return [];
     bad('MISSING_TARGETS', 'Provide platforms or targets.');
   }
 
@@ -227,8 +237,14 @@ function validateResolvedContent(input: {
   targets: Array<{ platform: Platform; accountId: string }>;
   accounts: SocialAccount[];
   platformOverrides: PlatformOverrides;
+  /**
+   * Drafts may deliberately be incomplete (for example a Pinterest pin with no
+   * image or board yet). Character/media-count limits are still enforced, but
+   * destination requirements are checked when the post is scheduled/published.
+   */
+  enforceRequired?: boolean;
 }): void {
-  const { body, media, targets, accounts, platformOverrides } = input;
+  const { body, media, targets, accounts, platformOverrides, enforceRequired = true } = input;
   for (const target of targets) {
     const override = platformOverrides[target.platform];
     const effectiveText = override?.text ?? body;
@@ -253,12 +269,12 @@ function validateResolvedContent(input: {
       const account = accounts.find((a) => a.id === target.accountId);
       const meta = account ? parseMetadata(account) : {};
       const boardId = override?.boardId ?? asOptionalString(meta.selectedBoardId ?? meta.boardId ?? meta.board_id);
-      if (!boardId) {
+      if (enforceRequired && !boardId) {
         bad('PLATFORM_VALIDATION', 'Select a Pinterest board (platformOverrides.pinterest.boardId) before publishing.', {
           platform: 'pinterest',
         });
       }
-      if (mediaForTarget.length === 0) {
+      if (enforceRequired && mediaForTarget.length === 0) {
         bad('PLATFORM_VALIDATION', 'Pinterest requires at least one uploaded image.', { platform: 'pinterest' });
       }
       const title = override?.title ?? '';
@@ -290,7 +306,12 @@ export async function normalisePostPayload(
   if (!body) bad('MISSING_BODY', 'body or text is required.');
 
   const accounts = await db.listAccounts(userId);
-  const targets = resolveTargets(payload, accounts);
+  const topLevelScheduledAt = asOptionalString(payload.scheduledAt);
+  const looksScheduled = payload.status === 'scheduled' || (payload.status === undefined && Boolean(topLevelScheduledAt));
+  // Platform-independent drafts are allowed when no destination was supplied.
+  // A target/platform list, scheduled status, or scheduledAt still requires a
+  // real connected account and is validated below.
+  const targets = resolveTargets(payload, accounts, { allowEmpty: !looksScheduled });
   const mediaIds = normaliseMedia(payload);
   const media = await assertMediaOwned(db, userId, mediaIds);
 
@@ -323,7 +344,14 @@ export async function normalisePostPayload(
   }
   const scheduledAt = status === 'scheduled' ? requestedScheduledAt! : null;
 
-  validateResolvedContent({ body, media, targets, accounts, platformOverrides });
+  validateResolvedContent({
+    body,
+    media,
+    targets,
+    accounts,
+    platformOverrides,
+    enforceRequired: status === 'scheduled',
+  });
 
   const idempotencyKey = asOptionalString(payload.idempotencyKey) ?? crypto.randomUUID();
 
@@ -452,6 +480,9 @@ export async function normalisePostPatch(input: {
 
   const effectiveStatus = updates.status ?? post.status;
   if (effectiveStatus === 'scheduled') {
+    if (targets.length === 0) {
+      bad('MISSING_TARGETS', 'Attach at least one platform account before scheduling.');
+    }
     if (!effectiveScheduledAt || Number.isNaN(Date.parse(effectiveScheduledAt))) {
       bad('MISSING_SCHEDULED_AT', 'scheduledAt must be an ISO-8601 timestamp when scheduling.');
     }
@@ -495,6 +526,7 @@ export async function normalisePostPatch(input: {
     targets: targets.map((target) => ({ platform: target.platform, accountId: target.accountId })),
     accounts,
     platformOverrides: effectiveOverrides,
+    enforceRequired: effectiveStatus === 'scheduled',
   });
 
   return updates;

@@ -20,6 +20,11 @@ import {
   unauthenticatedPolicy,
   type RateLimitResult,
 } from '../services/rateLimit';
+import {
+  AdminAuthError,
+  assertSessionCsrf,
+  getAdminSessionFromRequest,
+} from '../services/adminAuth';
 
 export class ApiError extends Error {
   constructor(
@@ -43,6 +48,9 @@ export function json(data: unknown, status = 200, headers: Record<string, string
 export function errorResponse(err: unknown): Response {
   if (err instanceof ApiError) {
     return json({ error: { code: err.code, message: err.message, details: err.details } }, err.statusCode);
+  }
+  if (err instanceof AdminAuthError) {
+    return json({ error: { code: err.code, message: err.message } }, err.statusCode);
   }
   if (err instanceof Error) {
     // Missing AI credentials are a configuration problem, not a crash. Return
@@ -125,7 +133,7 @@ export function corsHeaders(origin?: string): Record<string, string> {
   return {
     'Access-Control-Allow-Origin': origin || '*',
     'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-CSRF-Token, Idempotency-Key',
     'Access-Control-Max-Age': '86400',
   };
 }
@@ -144,6 +152,38 @@ export async function authenticate(env: Env, headers: Headers): Promise<{ userId
     throw new ApiError(401, 'UNAUTHORIZED', 'Invalid API key.');
   }
   return { userId: 'owner' }; // Single-owner self-hosted platform
+}
+
+export type RequestAuth = {
+  userId: string;
+  authMethod: 'api-key' | 'session';
+  sessionId?: string;
+};
+
+/**
+ * Accept either the existing Bearer SAP_API_KEY (for integrations) or a valid
+ * owner session cookie (for the dashboard). Cookie-authenticated unsafe
+ * methods must also present the CSRF header.
+ */
+export async function authenticateRequest(env: Env, req: Request): Promise<RequestAuth> {
+  const authorization = req.headers.get('authorization');
+  if (authorization) {
+    const { userId } = await authenticate(env, req.headers);
+    return { userId, authMethod: 'api-key' };
+  }
+
+  const db = new Database(env.DB);
+  const session = await getAdminSessionFromRequest(db, req);
+  if (session) {
+    await assertSessionCsrf(req, env, session);
+    return { userId: session.userId, authMethod: 'session', sessionId: session.sessionId };
+  }
+
+  throw new ApiError(
+    401,
+    'UNAUTHORIZED',
+    'Authentication required. Sign in to the dashboard or use Bearer <SAP_API_KEY>.',
+  );
 }
 
 export async function parseBody<T>(req: Request): Promise<T> {
@@ -173,7 +213,7 @@ function withResponseHeaders(res: Response, headers: Record<string, string>): Re
   return new Response(res.body, { status: res.status, headers: h });
 }
 
-function rateLimited(result: RateLimitResult): Response {
+export function rateLimited(result: RateLimitResult): Response {
   return json(
     { error: { code: 'RATE_LIMITED', message: 'Too many requests.' } },
     429,
@@ -207,7 +247,7 @@ export async function withPublicRateLimit(
 export async function withAuthAndRateLimit(
   env: Env,
   req: Request,
-  handler: (req: Request, ctx: { userId: string; db: Database }) => Promise<Response>,
+  handler: (req: Request, ctx: { userId: string; authMethod: 'api-key' | 'session'; db: Database }) => Promise<Response>,
 ): Promise<Response> {
   const ip = clientIp(req);
   const db = new Database(env.DB);
@@ -218,10 +258,17 @@ export async function withAuthAndRateLimit(
   const ipLimit = await consumeRateLimit(db, `ip:${ip}:${ipPolicy.name}`, ipPolicy);
   if (!ipLimit.allowed) return rateLimited(ipLimit);
 
-  let ctx: { userId: string; db: Database };
+  let ctx: { userId: string; authMethod: 'api-key' | 'session'; db: Database };
+  let tokenDigest: string;
   try {
-    const authCtx = await authenticate(env, req.headers);
-    ctx = { userId: authCtx.userId, db };
+    const authCtx = await authenticateRequest(env, req);
+    ctx = { userId: authCtx.userId, authMethod: authCtx.authMethod, db };
+    if (authCtx.authMethod === 'api-key') {
+      const rawToken = (req.headers.get('authorization') ?? '').slice('Bearer '.length);
+      tokenDigest = await sha256Hex(rawToken);
+    } else {
+      tokenDigest = authCtx.sessionId!;
+    }
   } catch (err) {
     return withResponseHeaders(errorResponse(err), {
       ...rateLimitHeaders(ipLimit),
@@ -229,10 +276,8 @@ export async function withAuthAndRateLimit(
     });
   }
 
-  // Only after successful authentication do we apply a token-bound bucket.
-  // Store a digest, never the raw API key.
-  const rawToken = (req.headers.get('authorization') ?? '').slice('Bearer '.length);
-  const tokenDigest = await sha256Hex(rawToken);
+  // Only after successful authentication do we apply a token/session-bound
+  // bucket. Store a digest, never the raw API key or session cookie.
   const authPolicy = authenticatedPolicy(req.method, new URL(req.url).pathname);
   const authLimit = await consumeRateLimit(db, `key:${tokenDigest}:${authPolicy.name}`, authPolicy);
   if (!authLimit.allowed) return rateLimited(authLimit);

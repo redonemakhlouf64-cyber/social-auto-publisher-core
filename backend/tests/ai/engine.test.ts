@@ -150,4 +150,48 @@ describe('AI engine', () => {
     expect(res.provider).toBe('other');
     expect(res.text).toBe('OTHER');
   });
+
+  it('applies DEFAULT_AI_MODEL only to the default provider', async () => {
+    const engine = new AIEngine({ defaultProvider: 'fake', defaultModel: 'model-default' });
+    const seen: Array<string | undefined> = [];
+    engine.register({
+      id: 'fake',
+      name: 'Fake',
+      generateText: async (_prompt, opts) => {
+        seen.push(opts?.model);
+        return 'ok';
+      },
+    });
+    engine.register({
+      id: 'other',
+      name: 'Other',
+      generateText: async (_prompt, opts) => {
+        seen.push(opts?.model);
+        return 'ok';
+      },
+    });
+    await engine.generateText('hello');
+    await engine.generateText('hello', undefined, 'other');
+    expect(seen).toEqual(['model-default', undefined]);
+  });
+
+  it('returns model and usage metadata from structured provider responses', async () => {
+    const engine = new AIEngine({ defaultProvider: 'fake' });
+    engine.register({
+      id: 'fake',
+      name: 'Fake',
+      generateText: async () => ({
+        text: 'metadata text',
+        model: 'fake-model',
+        usage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 },
+      }),
+    });
+    const res = await engine.generateText('hello');
+    expect(res).toMatchObject({
+      text: 'metadata text',
+      provider: 'fake',
+      model: 'fake-model',
+      usage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 },
+    });
+  });
 });

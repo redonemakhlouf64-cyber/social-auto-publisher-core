@@ -12,9 +12,11 @@ import { t, Locale } from '../i18n';
 export default function ApiKeyGate({
   locale,
   onAuthenticated,
+  onUsePassword,
 }: {
   locale: Locale;
   onAuthenticated: () => void;
+  onUsePassword?: () => void;
 }) {
   const [key, setKey] = useState(getApiKey() ?? '');
   const [error, setError] = useState<string | null>(null);
@@ -73,6 +75,13 @@ export default function ApiKeyGate({
           {error && (
             <div className="p-3 rounded-lg bg-red-50 text-red-700 text-sm">
               {error}
+            </div>
+          )}
+          {onUsePassword && (
+            <div className="border-t border-gray-100 pt-3 text-sm">
+              <button type="button" className="text-blue-700 hover:underline" onClick={onUsePassword}>
+                Sign in with owner email and password
+              </button>
             </div>
           )}
         </CardContent>

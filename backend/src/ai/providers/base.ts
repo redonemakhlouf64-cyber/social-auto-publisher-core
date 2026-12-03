@@ -3,14 +3,14 @@
  * Each provider must fail loudly (throw) when credentials are missing.
  */
 
-import type { AIProvider, AIGenerateOpts } from '../../types';
+import type { AIProvider, AIGenerateOpts, AIProviderResponse } from '../../types';
 import { externalRequestSignal, isTimeoutError } from '../../security/http';
 
 export abstract class BaseAIProvider implements AIProvider {
   abstract readonly id: string;
   abstract readonly name: string;
 
-  async generateText(_prompt: string, _opts?: AIGenerateOpts): Promise<string> {
+  async generateText(_prompt: string, _opts?: AIGenerateOpts): Promise<string | AIProviderResponse> {
     throw new Error(`Provider ${this.id} does not support text generation`);
   }
 }

@@ -14,18 +14,24 @@ export default function Overview({ locale }: { locale: string }) {
     (async () => {
       try {
         setLoading(true);
-        const [postsData] = await Promise.all([api.posts.list({ limit: 10 })]);
-        setPosts(postsData.posts || []);
-        const total = postsData.posts?.length || 0;
-        const published = (postsData.posts || []).filter((p: any) => p.status === 'published').length;
-        const scheduled = (postsData.posts || []).filter((p: any) => p.status === 'scheduled').length;
-        const failed = (postsData.posts || []).filter((p: any) => p.status === 'failed').length;
+        const [postsData, accountsData] = await Promise.all([
+          api.posts.list({ limit: 100 }),
+          api.accounts.list(),
+        ]);
+        const recentPosts = (postsData.posts || []).slice(0, 10);
+        setPosts(recentPosts);
+        const allPosts = postsData.posts || [];
+        const total = allPosts.length;
+        const published = allPosts.filter((p: any) => p.status === 'published').length;
+        const scheduled = allPosts.filter((p: any) => p.status === 'scheduled').length;
+        const failed = allPosts.filter((p: any) => p.status === 'failed').length;
+        const connectedAccounts = (accountsData.accounts || []).filter((a: any) => a.isActive).length;
         setStats({
           totalPosts: total,
           publishedPosts: published,
           scheduledPosts: scheduled,
           failedPosts: failed,
-          connectedAccounts: 0,
+          connectedAccounts,
         });
       } catch (err: any) {
         setError(err.message);

@@ -109,7 +109,11 @@ export function aiRoutes(env: Env) {
       { id: 'anthropic', name: 'Anthropic', configured: Boolean(env.ANTHROPIC_API_KEY) },
       { id: 'gemini', name: 'Google Gemini', configured: Boolean(env.GEMINI_API_KEY) },
     ];
-    return json({ providers, default: env.DEFAULT_AI_PROVIDER ?? 'openai' });
+    return json({
+      providers,
+      default: env.DEFAULT_AI_PROVIDER ?? 'openai',
+      defaultModel: env.DEFAULT_AI_MODEL ?? null,
+    });
   });
 
   return r;

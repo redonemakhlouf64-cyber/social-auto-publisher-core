@@ -5,7 +5,9 @@ import {
   clearApiKey,
   setUnauthorizedHandler,
   verifyApiKey,
+  adminAuth,
   api,
+  setSessionAuthPreferred,
 } from './api';
 
 const origFetch = globalThis.fetch;
@@ -28,10 +30,12 @@ function jsonResponse(body: unknown, status = 200) {
 
 beforeEach(() => {
   setApiKey('');
+  setSessionAuthPreferred(false);
   setUnauthorizedHandler(null);
 });
 afterEach(() => {
   globalThis.fetch = origFetch;
+  setSessionAuthPreferred(false);
   setUnauthorizedHandler(null);
 });
 
@@ -51,10 +55,28 @@ describe('api key handling', () => {
     expect(getApiKey()).toBeNull();
   });
 
-  it('does not call an authenticated endpoint without a key', async () => {
+  it('prefers the session cookie over a stored fallback key', async () => {
     mockFetch(async () => jsonResponse({ accounts: [] }));
-    await expect(api.accounts.list()).rejects.toThrow('API key is not set');
-    expect(captured).toBeNull();
+    setApiKey('stale-key');
+    setSessionAuthPreferred(true);
+    await api.accounts.list();
+    expect((captured?.init.headers as Record<string, string>).Authorization).toBeUndefined();
+  });
+
+  it('allows a cookie session when no API key is stored', async () => {
+    mockFetch(async () => jsonResponse({ accounts: [] }));
+    await api.accounts.list();
+    expect(captured?.url).toContain('/api/v1/accounts');
+    expect(captured?.init.credentials).toBe('same-origin');
+    expect((captured?.init.headers as Record<string, string>).Authorization).toBeUndefined();
+  });
+
+  it('uses the admin login endpoint without triggering the key gate', async () => {
+    mockFetch(async () => jsonResponse({ ok: true, user: { id: 'owner', email: 'owner@example.com' } }));
+    const result = await adminAuth.login('owner@example.com', 'CorrectHorseBattery9!');
+    expect(result.ok).toBe(true);
+    expect(captured?.url).toContain('/api/v1/auth/admin/login');
+    expect(captured?.init.credentials).toBe('same-origin');
   });
 
   it('verifies a key against an authenticated endpoint', async () => {

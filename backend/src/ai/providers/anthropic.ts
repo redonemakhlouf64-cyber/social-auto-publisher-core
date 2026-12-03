@@ -3,7 +3,7 @@
  * Endpoint: https://api.anthropic.com/v1/messages
  */
 
-import type { AIGenerateOpts } from '../../types';
+import type { AIGenerateOpts, AIProviderResponse } from '../../types';
 import { BaseAIProvider, AIProviderError, NotConfiguredProviderError, aiProviderFetch } from './base';
 
 export class AnthropicProvider extends BaseAIProvider {
@@ -14,10 +14,11 @@ export class AnthropicProvider extends BaseAIProvider {
     super();
   }
 
-  async generateText(prompt: string, opts?: AIGenerateOpts): Promise<string> {
+  async generateText(prompt: string, opts?: AIGenerateOpts): Promise<AIProviderResponse> {
     if (!this.apiKey) throw new NotConfiguredProviderError(this.id);
+    const model = opts?.model?.trim() || 'claude-3-haiku-20240307';
     const body: Record<string, unknown> = {
-      model: 'claude-3-haiku-20240307',
+      model,
       max_tokens: opts?.maxTokens ?? 1000,
       temperature: opts?.temperature ?? 0.7,
       messages: [{ role: 'user', content: prompt }],
@@ -39,12 +40,27 @@ export class AnthropicProvider extends BaseAIProvider {
     }
 
     const data = (await res.json()) as {
+      model?: string;
       content?: Array<{ type?: string; text?: string }>;
+      usage?: { input_tokens?: number; output_tokens?: number };
       error?: unknown;
     };
     if (data.error) {
       throw new AIProviderError(this.id, JSON.stringify(data.error), undefined, true);
     }
-    return data.content?.[0]?.text ?? '';
+    const inputTokens = data.usage?.input_tokens;
+    const outputTokens = data.usage?.output_tokens;
+    return {
+      text: data.content?.[0]?.text ?? '',
+      model: data.model ?? model,
+      usage: {
+        inputTokens,
+        outputTokens,
+        totalTokens:
+          inputTokens !== undefined || outputTokens !== undefined
+            ? (inputTokens ?? 0) + (outputTokens ?? 0)
+            : undefined,
+      },
+    };
   }
 }
