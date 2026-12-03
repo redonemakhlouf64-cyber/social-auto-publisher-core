@@ -1,8 +1,9 @@
 # Final Operational Validation — Production Rollout
 
 **Repository:** `redonemakhlouf64-cyber/social-auto-publisher-core`
-**Validated commit:** `7d9fe5e` (the latest `origin/main` at the start of this pass)
-**Workflow under review:** the two-gate workflow delivered on branch `fix/deployment-approval-gates`
+**Validated base commit:** `916cf29` (PR #2 merge; latest `origin/main` at the
+start of this pass)
+**Workflow under review:** the two-gate workflow merged in PR #2
 **Date:** 2026-12-03
 
 This is a **read-only operational validation**. No GitHub Actions workflow was
@@ -19,10 +20,11 @@ no content was published.
 | Migration + schema validation (local, isolated) | **PASS** | 0001→0002→0003 applied to a throwaway SQLite file; 14 tables and all new columns/indexes verified |
 | `CREATE TABLE/INDEX IF NOT EXISTS` idempotency | **PASS** | Re-executed `IF NOT EXISTS` statements with no error |
 | `ALTER TABLE ADD COLUMN` idempotency | **FAIL (expected)** | SQLite rejects duplicate column adds; Wrangler's `d1_migrations` prevents re-runs |
-| Full `.dump` → restore cycle | **NOT TESTED** | No isolated `sqlite3`/Wrangler runtime is available here; remote `.dump` would touch production and is forbidden |
+| Logical `.dump` → restore cycle (isolated) | **PASS** | `node tests/d1-backup-restore.mjs` → 13 passed, 0 failed; schema, row counts, and data hash match after restore |
+| Wrangler/remote `.dump` transport | **NOT TESTED** | Requires an authorised isolated staging D1; never run against production |
 | Migration safety (0002/0003) | **PASS** | Additive only; no `DROP`, `DELETE`, or destructive `UPDATE` |
 | Migration ordering | **PASS** | 0001 → 0002 → 0003; Wrangler tracks applied migrations |
-| Deploy workflow static validation | **PASS** | `node tests/workflow-static.mjs` → 25 passed, 0 failed |
+| Deploy workflow static validation | **PASS** | `node tests/workflow-static.mjs` → 26 passed, 0 failed |
 | Gate 1 / Gate 2 separation | **PASS (static)** | Two jobs, two distinct `environment:` values, `needs: [migrate]`, skip guard |
 | Migration job cannot deploy Worker | **PASS (static)** | No `wrangler deploy` / `wrangler secret put` in the `migrate` job |
 | Worker job cannot run without migrations | **PASS (static)** | `needs: [migrate]`, `if: !inputs.skip_migrations`, and a read-only migration re-check |
@@ -86,53 +88,70 @@ for (const file of [
 
 ---
 
-## 2. Full `.dump` / restore cycle — **NOT TESTED**
+## 2. D1 backup / restore — **PASS (isolated logical dump), transport NOT TESTED**
 
-The previously reported "D1 Backup/Restore Test: PASS" was incorrect. That pass
-only validated **schema application**, not an actual dump/restore round trip.
+The earlier "PASS" in this document was wrong: it had only validated schema
+application. That gap is now closed by an executed, isolated round trip.
 
-An isolated dump/restore was **not executed** in this pass because:
+**Test:** `tests/d1-backup-restore.mjs` (run locally and in CI).
 
-1. No usable `sqlite3` CLI is available (the Android SDK binary is present but
-   is not executable in this Termux environment).
-2. The global `wrangler` install cannot start under the current Node runtime
-   (`libicui18n.so.78` link error), so `wrangler d1 execute --local` is not
-   available here.
-3. The only wrangler-backed `.dump` path documented in the runbook is
-   `--remote`, which targets production D1 and is explicitly forbidden.
+**Environment:** throwaway temp directory, `node:sqlite` (SQLite 3.45+).
+No network, no Cloudflare credentials, no production D1.
 
-**Therefore the documented backup procedure is still unverified.** The runbook
-must be treated as *documented but unproven* until an isolated environment runs
-the full cycle below and records the output.
+**What it actually does:**
 
-**Procedure that must be proven before relying on it (staging, never production):**
+1. Creates a fresh source database and applies
+   `0001_initial.sql` → `0002_unified_publishing.sql` → `0003_rate_limits.sql`.
+2. Inserts deterministic fixture rows into every table, including
+   `delivery_attempts` and `rate_limits`.
+3. Produces a logical SQL dump (the same content shape as SQLite `.dump`:
+   `CREATE TABLE`/`CREATE INDEX` DDL plus `INSERT` statements).
+4. Creates a second, empty database and restores the dump with `exec`.
+5. Compares table set, schema fingerprint, per-table row counts, and a SHA-256
+   hash of all row content. Spot-checks the two newest tables.
 
-```bash
-# 1. Fresh isolated database
-wrangler d1 create sap-restore-test-staging
+**Observed result (13/13 passed):**
 
-# 2. Apply the schema
-wrangler d1 migrations apply sap-restore-test-staging --remote --config ./wrangler.toml
-
-# 3. Insert known fixture rows (ids/counts recorded)
-
-# 4. Export
-wrangler d1 execute sap-restore-test-staging --remote --command=".dump" > dump.sql
-
-# 5. Restore into a second fresh database
-wrangler d1 create sap-restore-test-target
-wrangler d1 execute sap-restore-test-target --remote --file=dump.sql
-
-# 6. Verify: table list, row counts, and a checksum of key columns match
+```
+PASS  migrations 0001-0003 apply to a fresh database
+PASS  fixture data inserted across all tables
+PASS  dump contains CREATE TABLE statements
+PASS  dump contains INSERT statements
+PASS  dump contains 0002/0003 objects
+PASS  dump contains fixture rows
+PASS  dump restores into a fresh database
+PASS  restored table set matches source
+PASS  restored schema matches source
+PASS  restored data hash matches source
+PASS  restored row counts match source
+PASS  restored rate_limits row is intact
+PASS  restored delivery_attempts row is intact
 ```
 
-Until step 6 passes with recorded output, recovery is **not** validated.
+**What remains NOT TESTED:** the Wrangler transport itself
+(`wrangler d1 execute <db> --command=".dump"` and `--file=`). That requires an
+authorised **isolated staging** D1 database and credentials. It must never be
+probed against production. The logical dump/restore mechanics are now proven;
+the transport is the only remaining recovery unknown.
+
+**Optional staging proof (owner, separate approval):**
+
+```bash
+# staging only — never production
+wrangler d1 create sap-restore-test-staging
+wrangler d1 migrations apply sap-restore-test-staging --remote --config ./wrangler.toml
+# insert fixtures, then:
+wrangler d1 execute sap-restore-test-staging --remote --command=".dump" > dump.sql
+wrangler d1 create sap-restore-test-target
+wrangler d1 execute sap-restore-test-target --remote --file=dump.sql
+# compare table list, row counts, and key-column checksums
+```
 
 ---
 
 ## 3. Deployment workflow verification (new two-gate design)
 
-**Static evidence:** `node tests/workflow-static.mjs` → **25 passed, 0 failed**.
+**Static evidence:** `node tests/workflow-static.mjs` → **26 passed, 0 failed**.
 The workflow also parses as YAML (`js-yaml`), yielding jobs
 `['migrate','deploy']`, environments `production-migrations` /
 `production-worker`, `deploy.needs = ['migrate']`, and
@@ -252,7 +271,7 @@ Then confirm the repository secrets exist (names only):
 | `production-migrations` environment protected | NOT TESTED (owner action) |
 | `CLOUDFLARE_API_TOKEN` / `ACCOUNT_ID` present | NOT TESTED (owner action) |
 | Token write access to D1 | NOT TESTED (proven during apply) |
-| Isolated backup/restore validated | NOT TESTED (see §2) |
+| Isolated logical dump/restore validated | PASS (see §2); Wrangler transport NOT TESTED |
 | Owner explicit approval | Pending |
 
 ### Gate 2 — Deploy Worker
@@ -278,8 +297,9 @@ Conditions before approving Gate 1:
 2. Create and protect both `production-migrations` and `production-worker`
    environments with required reviewers and `main`-only deployment branches.
 3. Confirm the Cloudflare secrets exist (names only, never print values).
-4. Accept that backup/restore is still **NOT TESTED**; validate it in staging
-   before depending on it for recovery.
+4. Note that the logical dump/restore mechanics now **PASS** in isolation; the
+   Wrangler/remote transport is still **NOT TESTED** and should be proven in
+   staging before depending on it for recovery.
 
 No production action is authorised by this validation. Gate 1, Gate 2, Gate 3
 (secrets), Gate 4 (OAuth), and Gate 5 (real publishing) remain independent and

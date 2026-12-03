@@ -16,6 +16,8 @@ jobs:
           node-version: '22'
       - name: Validate deployment approval workflow
         run: node tests/workflow-static.mjs
+      - name: Verify isolated D1 backup/restore
+        run: node tests/d1-backup-restore.mjs
 
   backend:
     runs-on: ubuntu-latest
