@@ -75,9 +75,11 @@ curl -fsS -H "Authorization: Bearer $SAP_API_KEY" https://<worker-url>/api/v1/ac
 
 ### If Migration Must Be Reverted (Extreme)
 
-> **Warning:** the export below has **not** been validated by a restore test (see
-> `FINAL_OPERATIONAL_VALIDATION.md` §2). Treat it as a best-effort copy, not a
-> proven backup. Prefer a forward-fix over destructive rollback.
+> **Warning:** the logical dump/restore round trip is verified in isolation
+> (`tests/d1-backup-restore.mjs`), but the Wrangler/remote export below is **not**
+> tested. Treat it as a best-effort copy, not a fully proven production backup.
+> Prefer a forward-fix over destructive rollback. See
+> `FINAL_OPERATIONAL_VALIDATION.md` §2.
 
 ```bash
 # ONLY if absolutely necessary — destroys data written to new columns/tables

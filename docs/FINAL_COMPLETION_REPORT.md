@@ -1,11 +1,16 @@
 # Final Completion Report — 2026-12-03
 
+> **Status update:** PR #2 was merged as `916cf29`. The current release-readiness
+> phase is tracked in [`RELEASE_READINESS_REPORT.md`](./RELEASE_READINESS_REPORT.md).
+> Where this document says PR #2 is open or backup/restore is untested, the newer
+> report supersedes it.
+
 **Repository:** `redonemakhlouf64-cyber/social-auto-publisher-core`
 **Latest `origin/main` at start of pass:** `7d9fe5e` (Add final operational
 validation)
 **Working branch:** `fix/deployment-approval-gates`
 **PR:** [#2](https://github.com/redonemakhlouf64-cyber/social-auto-publisher-core/pull/2)
-against `main` (open, not merged)
+against `main` (merged as `916cf29`)
 **PR CI (run `47082446797`):** `backend`, `frontend`, `browser-bridge`,
 `workflow-static` — all **pass**
 **Production actions performed:** **none**

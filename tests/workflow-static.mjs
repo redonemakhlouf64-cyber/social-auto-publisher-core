@@ -160,6 +160,12 @@ check(
   /\/api\/v1\/health/.test(worker) && /curl -fsS/.test(worker),
   'health smoke test missing'
 );
+check(
+  'smoke test fails instead of silently skipping when URL is unknown',
+  /Could not determine the deployed Worker URL/.test(worker) &&
+    !/Smoke test deployed API[\s\S]{0,80}if:\s*steps\.deploy\.outputs\.url/.test(worker),
+  'smoke test can be skipped when the deploy URL is empty'
+);
 
 check(
   'required secrets fail fast without being printed',

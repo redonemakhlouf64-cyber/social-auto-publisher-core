@@ -1,8 +1,8 @@
 # Implementation Status
 
 Date: 2026-12-03
-Branch: `main` (merged via PR #1) plus the open deployment-gates branch
-`fix/deployment-approval-gates`
+Base: `main` @ `916cf29` (PR #1 and PR #2 merged)
+Release-readiness work branch: `chore/release-readiness-backup-validation`
 
 The application code is **merged into `main`** but **not deployed**. Production
 remains unchanged pending explicit authorization. Deployment now uses two
@@ -102,8 +102,8 @@ Bridge process:
 3. Add OAuth app credentials and register callbacks:
    `https://<worker-host>/api/v1/auth/{x|facebook|pinterest}/callback`.
 4. Add an AI key if AI generation is required.
-5. Merge the deployment-gates branch (or equivalent) after review; do not merge
-   without owner approval.
+5. Merge the release-readiness branch (isolated backup/restore test + smoke-test
+   guard) after review; do not merge without owner approval.
 6. Create and protect both GitHub Environments (see
    `PRODUCTION_APPROVAL_GATES.md`), then after separate deployment
    authorization run the manual **Deploy to Cloudflare** workflow. Gate 1

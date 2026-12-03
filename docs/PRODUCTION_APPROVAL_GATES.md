@@ -176,6 +176,7 @@ authorise creating, rotating, or changing their values. Those remain Gate 3.
 - `deploy` gains `d1 migrations apply`;
 - required-secret guards, `printf`-piped secret sync, or the read-only health
   smoke test are removed;
+- the smoke test becomes conditional (a missing deploy URL must fail, not skip);
 - platform secret names are dropped;
 - CI starts deploying.
 
@@ -184,3 +185,12 @@ Run locally with:
 ```bash
 node tests/workflow-static.mjs
 ```
+
+D1 recovery is covered separately by the isolated logical dump/restore test:
+
+```bash
+node tests/d1-backup-restore.mjs
+```
+
+It proves schema/data round-trip safety without touching production. The
+Wrangler/remote transport remains a staging-only validation item.

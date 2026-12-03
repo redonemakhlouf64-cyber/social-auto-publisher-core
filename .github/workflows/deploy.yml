@@ -257,10 +257,16 @@ jobs:
           put BROWSER_BRIDGE_SECRET "${BROWSER_BRIDGE_SECRET:-}"
 
       - name: Smoke test deployed API
-        if: steps.deploy.outputs.url != ''
+        env:
+          DEPLOY_URL: ${{ steps.deploy.outputs.url }}
         run: |
+          # Never let a missing URL turn the smoke test into a silent skip.
+          if [ -z "${DEPLOY_URL:-}" ]; then
+            echo "::error::Could not determine the deployed Worker URL; smoke test cannot run."
+            exit 1
+          fi
           for attempt in 1 2 3 4 5; do
-            if curl -fsS "${{ steps.deploy.outputs.url }}/api/v1/health"; then
+            if curl -fsS "$DEPLOY_URL/api/v1/health"; then
               echo
               echo "Health check passed."
               exit 0

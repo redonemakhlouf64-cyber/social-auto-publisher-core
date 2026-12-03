@@ -156,10 +156,12 @@ wrangler d1 migrations list social-auto-publisher-core-staging --remote --config
 
 ### Backup & Restore Procedure
 
-> **Validation status: NOT TESTED.** The procedure below is documented but has
-> not been executed end-to-end in an isolated or staging environment. Do not
-> treat it as a verified recovery path. See
-> `docs/FINAL_OPERATIONAL_VALIDATION.md` §2 for the required proof steps.
+> **Validation status:** the **logical** dump/restore round trip is verified in
+> isolation (`node tests/d1-backup-restore.mjs` → 13/13 pass, schema/row
+> counts/data hash match). The **Wrangler/remote transport** below is still
+> **NOT TESTED** and must be proven against an isolated staging D1 before it is
+> relied on for production recovery. See
+> `docs/FINAL_OPERATIONAL_VALIDATION.md` §2.
 
 **D1 has no user-initiated snapshots and no point-in-time recovery.** Backup strategy:
 
