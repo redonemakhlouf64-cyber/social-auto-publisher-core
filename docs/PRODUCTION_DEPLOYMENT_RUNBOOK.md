@@ -2,10 +2,13 @@
 
 **Repository:** `redonemakhlouf64-cyber/social-auto-publisher-core`
 **Branch:** `main` (post-merge)
-**Latest commit:** `d83b4d0`
 **Date:** 2026-12-03
 
 This runbook covers **Phase C (Database Migration Plan)** and **Phase D (Worker Release Plan)**.
+Deployment approval architecture is documented in
+[`PRODUCTION_APPROVAL_GATES.md`](./PRODUCTION_APPROVAL_GATES.md): Gate 1
+(migrations) and Gate 2 (Worker) are separate jobs on separate protected
+GitHub Environments.
 
 ---
 
@@ -31,9 +34,14 @@ This runbook covers **Phase C (Database Migration Plan)** and **Phase D (Worker 
 #### Option A: Via Deploy Workflow (Recommended)
 ```bash
 # In GitHub Actions: Run "Deploy to Cloudflare" workflow
-# Inputs: skip_migrations = false (default), workers_only = false (default)
-# This runs:
+# Inputs: skip_migrations = false (REQUIRED), workers_only = false (default)
+#
+# Gate 1 (environment: production-migrations) runs only:
 #   wrangler d1 migrations apply social-auto-publisher-core --remote --config ./wrangler.toml
+#   wrangler d1 migrations list  social-auto-publisher-core --remote --config ./wrangler.toml
+# It never deploys the Worker or writes secrets.
+#
+# skip_migrations=true is rejected: gated deployments must verify migrations.
 ```
 
 #### Option B: Manual (if workflow unavailable)
@@ -87,10 +95,13 @@ wrangler d1 migrations list social-auto-publisher-core --remote --config ./wrang
 
 ### Repeated Application Safety
 
-- All `CREATE TABLE` use `IF NOT EXISTS`
-- All `ALTER TABLE ... ADD COLUMN` are idempotent on SQLite/D1 (no error if column exists)
-- All `CREATE INDEX` use `IF NOT EXISTS`
-- Wrangler tracks applied migrations in `d1_migrations` table — only pending migrations run.
+- All `CREATE TABLE` use `IF NOT EXISTS` — safe to re-execute.
+- All `CREATE INDEX` use `IF NOT EXISTS` — safe to re-execute.
+- **`ALTER TABLE ... ADD COLUMN` is NOT idempotent in SQLite/D1**: re-running it
+  fails with "duplicate column name". This is expected. Safety comes from
+  Wrangler's `d1_migrations` ledger, which records each applied file and only
+  runs pending migrations. Never re-run a migration file by hand against a
+  database that already applied it.
 
 ### Fresh Local Database Test
 
@@ -145,7 +156,12 @@ wrangler d1 migrations list social-auto-publisher-core-staging --remote --config
 
 ### Backup & Restore Procedure
 
-**D1 has no user-initiated snapshots.** Backup strategy:
+> **Validation status: NOT TESTED.** The procedure below is documented but has
+> not been executed end-to-end in an isolated or staging environment. Do not
+> treat it as a verified recovery path. See
+> `docs/FINAL_OPERATIONAL_VALIDATION.md` §2 for the required proof steps.
+
+**D1 has no user-initiated snapshots and no point-in-time recovery.** Backup strategy:
 
 1. **Schema backup** (always available): Migration files in `backend/migrations/`
 2. **Data export** (before migration):
@@ -159,6 +175,10 @@ wrangler d1 migrations list social-auto-publisher-core-staging --remote --config
    wrangler d1 execute social-auto-publisher-core-restore --remote --file=backup-YYYYMMDD.sql
    wrangler d1 migrations apply social-auto-publisher-core-restore --remote
    ```
+4. **Verify before relying on it:** recreate the same schema/pages, run `wrangler
+   d1 migrations apply` and compare row counts of `posts`, `social_accounts`,
+   `publish_jobs`, and `rate_limits`. Recovery is unproven until that comparison
+   succeeds in staging.
 
 ---
 
@@ -195,22 +215,30 @@ All must pass (verified: 112 backend, 11 frontend, 6 bridge tests pass).
 
 ```yaml
 # Trigger: workflow_dispatch
-# Environment: production (requires approval)
+# Gate 1 environment: production-migrations   (separate approval)
+# Gate 2 environment: production-worker       (separate, fresh approval)
 # Inputs:
-#   skip_migrations: false
+#   skip_migrations: false   (true is rejected)
 #   workers_only: false
 ```
 
-**Steps executed by workflow:**
-1. Verify `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` secrets
-2. Preflight token scopes (D1, R2, Queues, Workers Scripts)
-3. Install Wrangler
-4. Verify backend (typecheck, lint, test)
-5. Build frontend (install, typecheck, lint, test, build)
-6. **Apply D1 migrations** (0002, 0003)
-7. Deploy Worker: `wrangler deploy --config ./wrangler.toml --minify`
-8. Sync Worker secrets from GitHub Secrets
-9. Smoke test `/api/v1/health` (5 retries)
+**Gate 1 (`migrate` job — environment `production-migrations`):**
+1. Reject `skip_migrations=true`
+2. Verify `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` are present
+3. Preflight token *read* scopes (D1, R2, Queues, Workers Scripts)
+4. Install Wrangler
+5. **Apply D1 migrations** (0002, 0003)
+6. Verify both migrations appear in `d1 migrations list --remote`
+7. No Worker deploy; no secret writes
+
+**Gate 2 (`deploy` job — environment `production-worker`, `needs: [migrate]`):**
+1. Pause for a **second, independent** owner approval
+2. Re-read `d1 migrations list --remote`; refuse to deploy if 0002/0003 missing
+3. Verify backend (typecheck, lint, test)
+4. Build frontend (install, typecheck, lint, test, build)
+5. Deploy Worker: `wrangler deploy --config ./wrangler.toml --minify`
+6. Sync Worker secrets from GitHub Secrets (values never printed)
+7. Smoke test `/api/v1/health` (5 retries)
 
 **To run:**
 ```bash
@@ -218,6 +246,10 @@ All must pass (verified: 112 backend, 11 frontend, 6 bridge tests pass).
 # Or via gh CLI:
 gh workflow run "Deploy to Cloudflare" --ref main
 ```
+
+See `docs/PRODUCTION_APPROVAL_GATES.md` for the required GitHub Environment
+configuration. The workflow is structured for two approvals; GitHub only
+enforces them once both environments have protection rules.
 
 #### Method 2: Manual Wrangler Deploy (Emergency / Hotfix)
 
@@ -307,15 +339,17 @@ All must pass before proceeding.
 
 ## Approval Gates (MANDATORY)
 
-| Gate | Command / Action | Owner Approval Required |
-|------|------------------|-------------------------|
-| **1. Apply Migrations 0002+0003** | `wrangler d1 migrations apply ... --remote` | ✅ YES |
-| **2. Deploy Worker** | Run Deploy workflow or `wrangler deploy` | ✅ YES |
-| **3. Change Secrets/Bindings** | Dashboard or `wrangler secret put` | ✅ YES |
-| **4. Connect OAuth Accounts** | Dashboard → Integrations → Connect | ✅ Owner Action |
-| **5. Publish Real Content** | Dashboard Composer → Publish | ✅ YES |
+| Gate | Command / Action | GitHub Environment | Owner Approval Required |
+|------|------------------|--------------------|-------------------------|
+| **1. Apply Migrations 0002+0003** | `migrate` job (`wrangler d1 migrations apply ... --remote`) | `production-migrations` | ✅ Separate approval |
+| **2. Deploy Worker** | `deploy` job (`wrangler deploy`), `needs: [migrate]` | `production-worker` | ✅ Separate, fresh approval |
+| **3. Change Secrets/Bindings** | Dashboard or `wrangler secret put` outside a deploy | — | ✅ YES |
+| **4. Connect OAuth Accounts** | Dashboard → Integrations → Connect | — | ✅ Owner Action |
+| **5. Publish Real Content** | Dashboard Composer → Publish | — | ✅ YES |
 
-**Approval for one gate does not authorize others.**
+**Approval for one gate does not authorize others.** Gate 2 syncs secrets that
+already exist as GitHub Secrets; it does not authorise changing their values
+(Gate 3).
 
 ---
 

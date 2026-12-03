@@ -75,9 +75,13 @@ curl -fsS -H "Authorization: Bearer $SAP_API_KEY" https://<worker-url>/api/v1/ac
 
 ### If Migration Must Be Reverted (Extreme)
 
+> **Warning:** the export below has **not** been validated by a restore test (see
+> `FINAL_OPERATIONAL_VALIDATION.md` §2). Treat it as a best-effort copy, not a
+> proven backup. Prefer a forward-fix over destructive rollback.
+
 ```bash
 # ONLY if absolutely necessary — destroys data written to new columns/tables
-# 1. Export all data first
+# 1. Export all data first (unverified until restored and compared in staging)
 wrangler d1 execute social-auto-publisher-core --remote --command=".dump" > full-backup.sql
 
 # 2. Drop new tables/columns (DANGEROUS)
@@ -390,13 +394,13 @@ curl -fsS -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/
 
 ## Approval Gates Status
 
-| Gate | Status | Notes |
-|------|--------|-------|
-| 1. Apply Migrations 0002+0003 | ⏳ **Pending Owner Approval** | Required before deploy |
-| 2. Deploy Worker | ⏳ **Pending Owner Approval** | After migrations |
-| 3. Change Secrets/Bindings | ⏳ **Pending Owner Approval** | As needed |
-| 4. Connect OAuth Accounts | ⏳ **Pending Owner Action** | After deploy |
-| 5. Publish Real Content | ⏳ **Pending Owner Approval** | After OAuth connected |
+| Gate | Environment / Mechanism | Status | Notes |
+|------|-------------------------|--------|-------|
+| 1. Apply Migrations 0002+0003 | `production-migrations` environment, `migrate` job | ⏳ Pending Owner Approval | Required before deploy |
+| 2. Deploy Worker | `production-worker` environment, `deploy` job, `needs: [migrate]` | ⏳ Separate pending approval | Cannot run if Gate 1 failed/was skipped |
+| 3. Change Secrets/Bindings | Dashboard / Wrangler | ⏳ Pending Owner Approval | As needed |
+| 4. Connect OAuth Accounts | Dashboard | ⏳ Pending Owner Action | After deploy |
+| 5. Publish Real Content | Dashboard | ⏳ Pending Owner Approval | After OAuth connected |
 
 ---
 
