@@ -189,6 +189,12 @@ curl -fsS -H "Authorization: Bearer $SAP_API_KEY" "$BASE/api/v1/posts/deliveries
 curl -fsS -H "Authorization: Bearer $SAP_API_KEY" "$BASE/api/v1/browser/status"
 ```
 
+For a repeatable authenticated check that does not publish, run the
+**Production Smoke** workflow with `confirm=RUN_PRODUCTION_SMOKE`. It uses the
+existing `SAP_API_KEY` secret without printing it, creates and deletes one
+draft and one image, verifies the destination guards, calendar, queue, DLQ,
+delivery history and analytics, and never schedules or publishes content.
+
 Then verify manually:
 
 - **Dashboard:** open `$BASE/`; the React app should load and accept the API

@@ -406,7 +406,19 @@ async function uploadMedia(
     });
     const data = (await res.json().catch(() => ({}))) as { media_id_string?: string; error?: string };
     if (data.error) throw new AdapterError('x', 'UPLOAD_ERROR', data.error, res.status, false, data.error);
-    return data.media_id_string ?? null;
+    if (!data.media_id_string) {
+      // A 2xx upload without an ID cannot be attached to the tweet. Fail before
+      // creating the tweet so a media post never silently degrades to text-only.
+      throw new AdapterError(
+        'x',
+        'UPLOAD_ERROR',
+        'X returned a successful media upload response without a media ID.',
+        res.status,
+        true,
+        data,
+      );
+    }
+    return data.media_id_string;
   } catch (err) {
     if (err instanceof RateLimitError) throw err;
     throw new AdapterError('x', 'UPLOAD_ERROR', err instanceof Error ? err.message : String(err), undefined, true);

@@ -274,19 +274,38 @@ export class PinterestAdapter implements SocialAdapter {
     }
   }
 
-  /** List boards for the connected account (used by the dashboard to select a board). */
+  /** List every board for the connected account (used by the dashboard to select a board). */
   async listBoards(accessToken: string): Promise<Array<{ id: string; name: string }>> {
-    const res = await platformFetch('pinterest', `${API_BASE}/boards?page_size=25`, {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
-    const data = (await res.json().catch(() => ({}))) as {
-      items?: Array<{ id: string; name: string }>;
-      error?: unknown;
-    };
-    if (data.error) {
-      throw new CredentialsError('pinterest', 'Pinterest rejected the board listing request.');
+    const boards: Array<{ id: string; name: string }> = [];
+    const seenBookmarks = new Set<string>();
+    let bookmark: string | null = null;
+
+    // Pinterest paginates boards with an opaque bookmark. Follow it so accounts
+    // with more than one page of boards can still select the correct board.
+    for (;;) {
+      const params = new URLSearchParams({ page_size: '100' });
+      if (bookmark) params.set('bookmark', bookmark);
+      const res = await platformFetch('pinterest', `${API_BASE}/boards?${params.toString()}`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        items?: Array<{ id: string; name: string }>;
+        bookmark?: string | null;
+        error?: unknown;
+      };
+      if (data.error) {
+        throw new CredentialsError('pinterest', 'Pinterest rejected the board listing request.');
+      }
+      for (const board of data.items ?? []) {
+        boards.push({ id: board.id, name: board.name });
+      }
+      const next = data.bookmark ?? null;
+      if (!next || seenBookmarks.has(next)) break;
+      seenBookmarks.add(next);
+      bookmark = next;
     }
-    return (data.items ?? []).map((b) => ({ id: b.id, name: b.name }));
+
+    return boards;
   }
 
   /* ------------------------------------------------------------------ */

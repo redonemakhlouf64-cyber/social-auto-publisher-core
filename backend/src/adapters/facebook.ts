@@ -118,7 +118,37 @@ export class FacebookAdapter implements SocialAdapter {
       throw new CredentialsError('facebook', 'No access token returned by Meta.');
     }
 
-    const userToken = tokenData.access_token;
+    // Exchange the short-lived login token for a long-lived user token before
+    // reading Pages. Page tokens derived from a long-lived user token are
+    // long-lived; deriving them from the short-lived code token would make the
+    // stored Page credential expire within hours.
+    const longTokenRes = await platformFetch('facebook', tokenUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'fb_exchange_token',
+        client_id: this.env.FACEBOOK_APP_ID!,
+        client_secret: this.env.FACEBOOK_APP_SECRET!,
+        fb_exchange_token: tokenData.access_token,
+      }),
+    });
+    const longTokenData = (await longTokenRes.json().catch(() => ({}))) as {
+      access_token?: string;
+      error?: string;
+      error_description?: string;
+    };
+    if (longTokenData.error) {
+      throw new CredentialsError(
+        'facebook',
+        longTokenData.error_description ?? longTokenData.error,
+        true,
+      );
+    }
+    if (!longTokenData.access_token) {
+      throw new CredentialsError('facebook', 'Meta did not return a long-lived user token.');
+    }
+
+    const userToken = longTokenData.access_token;
 
     // Get the accounts (Pages) this user can manage.
     const accountsRes = await platformFetch(

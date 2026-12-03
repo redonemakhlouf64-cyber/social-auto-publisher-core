@@ -218,4 +218,25 @@ describe('XAdapter', () => {
       code: 'PUBLISH_UNCERTAIN',
     });
   });
+
+  it('fails before tweeting when a successful media upload has no media ID', async () => {
+    const a = new XAdapter(envWithCreds());
+    let tweetCalled = false;
+    mockFetch(async (url) => {
+      if (url.includes('/media/upload.json')) {
+        return new Response(JSON.stringify({ media_id_string: '' }), { status: 200 });
+      }
+      if (url.endsWith('/2/tweets')) {
+        tweetCalled = true;
+        return new Response(JSON.stringify({ data: { id: 'unexpected' } }), { status: 200 });
+      }
+      return new Response('{}', { status: 200 });
+    });
+    const media = [{ filename: 'img.png', contentType: 'image/png', data: new Uint8Array([1]), r2Url: null }];
+    await expect(a.publish({ ...publishFixture(), media })).rejects.toMatchObject({
+      code: 'UPLOAD_ERROR',
+      retryable: true,
+    });
+    expect(tweetCalled).toBe(false);
+  });
 });
