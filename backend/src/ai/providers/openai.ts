@@ -4,7 +4,7 @@
  */
 
 import type { AIGenerateOpts } from '../../types';
-import { BaseAIProvider, AIProviderError, NotConfiguredProviderError } from './base';
+import { BaseAIProvider, AIProviderError, NotConfiguredProviderError, aiProviderFetch } from './base';
 
 export class OpenAIProvider extends BaseAIProvider {
   readonly id = 'openai';
@@ -24,7 +24,7 @@ export class OpenAIProvider extends BaseAIProvider {
     };
     if (opts?.maxTokens) body.max_tokens = opts.maxTokens;
 
-    const res = await fetch(`${this.baseUrl}/chat/completions`, {
+    const res = await aiProviderFetch(this.id, `${this.baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
