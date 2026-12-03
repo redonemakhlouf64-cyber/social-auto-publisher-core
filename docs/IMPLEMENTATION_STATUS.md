@@ -1,11 +1,14 @@
 # Implementation Status
 
-Date: 2026-12-02
-Branch: `integration/research-and-secure-browser-bridge`
-Base: `main` @ `2758f7b`
+Date: 2026-12-03
+Branch: `main` (merged via PR #1) plus the open deployment-gates branch
+`fix/deployment-approval-gates`
 
-This work is **not merged and not deployed**. `main` and production remain
-unchanged pending authorization.
+The application code is **merged into `main`** but **not deployed**. Production
+remains unchanged pending explicit authorization. Deployment now uses two
+independent GitHub Environments (`production-migrations` for Gate 1,
+`production-worker` for Gate 2); see
+[`PRODUCTION_APPROVAL_GATES.md`](./PRODUCTION_APPROVAL_GATES.md).
 
 ## Status by feature
 
@@ -99,10 +102,13 @@ Bridge process:
 3. Add OAuth app credentials and register callbacks:
    `https://<worker-host>/api/v1/auth/{x|facebook|pinterest}/callback`.
 4. Add an AI key if AI generation is required.
-5. Obtain explicit merge authorization. Do not merge from this remediation
-   session.
-6. After separate deployment authorization, run the manual **Deploy to
-   Cloudflare** workflow to apply migrations 0002 and 0003 and sync secrets.
+5. Merge the deployment-gates branch (or equivalent) after review; do not merge
+   without owner approval.
+6. Create and protect both GitHub Environments (see
+   `PRODUCTION_APPROVAL_GATES.md`), then after separate deployment
+   authorization run the manual **Deploy to Cloudflare** workflow. Gate 1
+   applies migrations 0002/0003; Gate 2 requires a second approval before
+   deploying the Worker and syncing secrets.
 7. Connect accounts, select a Pinterest board, and run one controlled publish
    test only after explicit authorization.
 8. If browser session verification is genuinely required, deploy the separate

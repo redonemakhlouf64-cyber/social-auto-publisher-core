@@ -7,6 +7,16 @@ on:
     branches: [main]
 
 jobs:
+  workflow-static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate deployment approval workflow
+        run: node tests/workflow-static.mjs
+
   backend:
     runs-on: ubuntu-latest
     defaults:

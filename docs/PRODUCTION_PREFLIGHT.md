@@ -196,25 +196,42 @@ wrangler secret list --config ./wrangler.toml
 
 ### Deploy (`.github/workflows/deploy.yml`)
 - **Trigger:** `workflow_dispatch` (manual only)
-- **Environment:** `production` (requires approval)
+- **Gate 1 job `migrate` — environment:** `production-migrations` (separate approval)
+- **Gate 2 job `deploy` — environment:** `production-worker` (separate, fresh approval)
+- **Dependency:** `deploy` has `needs: [migrate]` and is skipped when
+  `skip_migrations=true`; Gate 1 rejects that input outright.
 - **Inputs:**
-  - `skip_migrations` (default: `false`) — skip remote D1 migrations
-  - `workers_only` (default: `false`) — only verify Workers scope
-- **Steps:**
-  1. Verify `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` secrets
-  2. Preflight token scopes (D1, R2, Queues, Workers Scripts)
-  2. Install Wrangler
+  - `skip_migrations` (default: `false`) — `true` is rejected; gated deployments
+    must verify migrations
+  - `workers_only` (default: `false`) — only verify Workers read scope
+
+**Gate 1 (`migrate`) steps:**
+  1. Reject `skip_migrations=true`
+  2. Verify `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` secrets
+  3. Preflight token **read** scopes (D1, R2, Queues, Workers Scripts)
+  4. Install Wrangler
+  5. **Apply D1 migrations** and verify both applied filenames
+  6. No Worker deploy, no secret writes
+
+**Gate 2 (`deploy`) steps:**
+  1. Wait for `production-worker` approval
+  2. Re-verify migrations via `d1 migrations list --remote`
   3. Verify backend (typecheck, lint, test)
   4. Build frontend (install, typecheck, lint, test, build)
-  5. **Apply D1 migrations** (unless `skip_migrations=true`)
-  6. Deploy Worker via Wrangler
-  7. Sync Worker runtime secrets from GitHub Secrets
-  8. Smoke test `/api/v1/health` (5 retries)
+  5. Deploy Worker via Wrangler
+  6. Sync Worker runtime secrets from GitHub Secrets (values never printed)
+  7. Smoke test `/api/v1/health` (5 retries)
+
+> The preflight `GET` checks prove **read** access only. Write access to D1,
+> R2, Queues, and Worker scripts is proven only when the real write steps run.
 
 **Secrets required in GitHub Actions:**
 - `CLOUDFLARE_API_TOKEN` (with D1, R2, Queues, Workers Scripts permissions)
 - `CLOUDFLARE_ACCOUNT_ID`
 - All Worker secrets listed above
+
+See [`PRODUCTION_APPROVAL_GATES.md`](./PRODUCTION_APPROVAL_GATES.md) for the
+manual GitHub Environment configuration required to enforce both approvals.
 
 ---
 
@@ -261,23 +278,25 @@ No authentication required. Suitable for load balancer / uptime checks.
 
 ### Approval Gates (MANDATORY)
 
-| Gate | Action Required | Authorizer |
-|------|-----------------|------------|
-| **1. Apply Migrations** | `wrangler d1 migrations apply social-auto-publisher-core --remote --config ./wrangler.toml` | Owner explicit approval |
-| **2. Deploy Worker** | Run `Deploy to Cloudflare` workflow (or `wrangler deploy`) | Owner explicit approval |
-| **3. Change Secrets/Bindings** | Dashboard or Wrangler secret put | Owner explicit approval |
-| **4. Connect OAuth Accounts** | Dashboard → Integrations → Connect | Owner action |
-| **5. Publish Real Content** | Dashboard Composer → Publish | Owner explicit approval |
+| Gate | Action Required | Enforcement | Authorizer |
+|------|-----------------|-------------|------------|
+| **1. Apply Migrations** | `migrate` job: `wrangler d1 migrations apply ... --remote` | GitHub Environment `production-migrations` | Owner explicit approval |
+| **2. Deploy Worker** | `deploy` job (`needs: [migrate]`): Worker deploy, secret sync, smoke | GitHub Environment `production-worker` | Separate owner approval |
+| **3. Change Secrets/Bindings** | Dashboard or `wrangler secret put` outside a deploy | — | Owner explicit approval |
+| **4. Connect OAuth Accounts** | Dashboard → Integrations → Connect | — | Owner action |
+| **5. Publish Real Content** | Dashboard Composer → Publish | — | Owner explicit approval |
 
-**Approval for one gate does not authorize others.**
+**Approval for one gate does not authorize others.** Gate 2's secret sync only
+installs values that already exist as GitHub Secrets; changing those values is
+Gate 3.
 
 ### Deployment Order
-1. Verify CI green on `main` (`d83b4d0`)
-2. **Owner approves** → Apply migrations 0002 + 0003
-3. **Owner approves** → Deploy Worker (includes secret sync)
-4. Smoke test `/api/v1/health`
-5. **Owner approves** → Connect OAuth accounts
-6. **Owner approves** → Controlled publish test
+1. Verify CI green on `main` (includes `workflow-static`)
+2. **Owner approves Gate 1** (`production-migrations`) → apply + verify migrations
+3. **Owner approves Gate 2 independently** (`production-worker`) → deploy Worker,
+   sync approved secrets, smoke test
+4. **Owner approves** → Connect OAuth accounts (Gate 4)
+5. **Owner approves** → Controlled publish test (Gate 5)
 
 ---
 

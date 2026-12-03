@@ -112,7 +112,15 @@ Order is correct: 0002 adds tables referenced by 0003? No — 0003 is independen
 
 ## 4. Deployment Workflow Security Assessment
 
-### Workflow: `.github/workflows/deploy.yml`
+> **Superseded (2026-12-03):** this section describes the original single-job
+> workflow with `environment: production`. That design did not enforce separate
+> approvals between migrations and Worker deployment. The workflow has since
+> been split into `migrate` (`production-migrations`) and `deploy`
+> (`production-worker`, `needs: [migrate]`). See
+> [`PRODUCTION_APPROVAL_GATES.md`](./PRODUCTION_APPROVAL_GATES.md) and
+> [`FINAL_OPERATIONAL_VALIDATION.md`](./FINAL_OPERATIONAL_VALIDATION.md).
+
+### Workflow: `.github/workflows/deploy.yml` (pre-fix)
 
 | Check | Finding |
 |-------|---------|
