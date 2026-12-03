@@ -125,9 +125,9 @@ check(
   'remote migration apply missing from Gate 1'
 );
 check(
-  'Gate 1 verifies applied migration list',
-  /wrangler d1 migrations list[^\n]*--remote/.test(migrate),
-  'migration list verification missing from Gate 1'
+  'Gate 1 verifies the applied migration ledger',
+  /wrangler d1 execute[^\n]*--remote[^\n]*--json[^\n]*d1_migrations/.test(migrate),
+  'd1_migrations ledger verification missing from Gate 1'
 );
 check(
   'Gate 1 does not deploy Worker code',
@@ -151,9 +151,9 @@ check(
   'wrangler deploy missing from Gate 2'
 );
 check(
-  'Gate 2 independently verifies migrations before deploy',
-  /d1 migrations list[^\n]*--remote/.test(worker),
-  'deploy job lacks migration verification step'
+  'Gate 2 independently verifies the applied migration ledger before deploy',
+  /wrangler d1 execute[^\n]*--remote[^\n]*--json[^\n]*d1_migrations/.test(worker),
+  'deploy job lacks d1_migrations ledger verification step'
 );
 check(
   'Gate 2 runs a read-only health smoke test',

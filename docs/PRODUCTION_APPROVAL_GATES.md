@@ -50,7 +50,10 @@ jobs:
 - Runs only via manual `workflow_dispatch`.
 - Applies `0002_unified_publishing.sql` and `0003_rate_limits.sql` with
   `wrangler d1 migrations apply ... --remote`.
-- Verifies both filenames appear in `wrangler d1 migrations list ... --remote`.
+- Verifies both filenames are present in the applied `d1_migrations` ledger via
+  `wrangler d1 execute ... --remote --json --command "SELECT name FROM d1_migrations"`.
+  (`wrangler d1 migrations list` only reports pending migrations, so it cannot
+  prove what is already applied.)
 - Contains **no** `wrangler deploy` and **no** `wrangler secret put`.
 - Hard-fails if the operator sets `skip_migrations=true`; skipping is not a
   supported path for a gated deployment.
@@ -60,8 +63,9 @@ jobs:
 - Declares `needs: [migrate]`, so it does not start if Gate 1 fails or is
   skipped.
 - Declares `if: ${{ !inputs.skip_migrations }}` as defence in depth.
-- Re-reads `wrangler d1 migrations list ... --remote` and refuses to deploy if
-  `0002` or `0003` is missing.
+- Re-reads the applied `d1_migrations` ledger via
+  `wrangler d1 execute ... --remote --json` and refuses to deploy if `0002` or
+  `0003` is missing.
 - Runs backend/frontend typecheck, lint, tests, and build.
 - Deploys the Worker, syncs approved secrets, and runs a read-only
   `GET /api/v1/health` smoke test.

@@ -170,7 +170,7 @@ The workflow also parses as YAML (`js-yaml`), yielding jobs
 | Gate 1 cannot deploy Worker | PASS | No `wrangler deploy` in `migrate` |
 | Gate 1 cannot sync secrets | PASS | No `wrangler secret put` in `migrate` |
 | Gate 2 cannot apply migrations | PASS | No `d1 migrations apply` in `deploy` |
-| Gate 2 re-verifies schema | PASS | `d1 migrations list --remote` before `wrangler deploy` |
+| Gate 2 re-verifies schema | PASS | `d1 execute --json` `d1_migrations` ledger before `wrangler deploy` |
 | Smoke test read-only | PASS | `GET /api/v1/health` only |
 
 ### How approval is actually enforced
@@ -213,7 +213,7 @@ Gate 2: approval → verify list again → install/build/test → deploy Worker 
 | 0001+0002+0003 | New | Yes (target state) |
 
 The workflow enforces migrations before Worker deployment, and Gate 2 re-checks
-the applied migration list immediately before `wrangler deploy`.
+the applied `d1_migrations` ledger immediately before `wrangler deploy`.
 
 ---
 
