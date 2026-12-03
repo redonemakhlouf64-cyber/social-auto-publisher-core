@@ -20,7 +20,7 @@ const LIMITS: Record<Platform, number> = { x: 280, facebook: 63206, pinterest: 5
 export default function Composer({ locale: _locale }: { locale: Locale }) {
   const [accounts, setAccounts] = useState<SocialAccount[]>([]);
   const [mediaLibrary, setMediaLibrary] = useState<MediaItem[]>([]);
-  const [selected, setSelected] = useState<Platform[]>(['x']);
+  const [selected, setSelected] = useState<Platform[]>([]);
   const [accountChoice, setAccountChoice] = useState<Record<string, string>>({});
   const [overrides, setOverrides] = useState<Record<string, Override>>({});
   const [body, setBody] = useState('');
@@ -107,37 +107,48 @@ export default function Composer({ locale: _locale }: { locale: Locale }) {
     }
   };
 
-  const buildPayload = (status?: 'draft' | 'scheduled') => {
+  const buildPayload = (status?: 'draft' | 'scheduled', publishNow = false) => {
     if (!body.trim()) throw new Error('Write the post text first.');
-    if (selected.length === 0) throw new Error('Select at least one platform.');
-    const targets = selected.map((platform) => {
+    const isDraft = status === 'draft';
+    if (!isDraft && selected.length === 0) throw new Error('Select at least one platform.');
+
+    // Drafts may intentionally be platform-independent. Only retain targets
+    // for platforms that have a connected account; the backend then accepts a
+    // text-only draft instead of returning ACCOUNT_NOT_CONNECTED.
+    const draftPlatforms = selected.filter((platform) => accountFor(platform).length > 0);
+    const targetPlatforms = isDraft ? draftPlatforms : selected;
+    const targets = targetPlatforms.map((platform) => {
       const accountId = accountChoice[platform] || accountFor(platform)[0]?.id;
       if (!accountId) throw new Error(`Connect a ${LABELS[platform]} account first.`);
       return { platform, accountId };
     });
+
     const cleanOverrides: Record<string, Override> = {};
-    for (const p of selected) {
+    for (const p of targetPlatforms) {
       const o = overrides[p];
       if (!o) continue;
       const cleaned = Object.fromEntries(Object.entries(o).filter(([, v]) => v && String(v).trim())) as Override;
       if (Object.keys(cleaned).length) cleanOverrides[p] = cleaned;
     }
-    if (selected.includes('pinterest') && !cleanOverrides.pinterest?.boardId && !defaultPinterestBoard) {
-      throw new Error('Select a Pinterest board before publishing.');
-    }
-    if (selected.includes('pinterest') && mediaIds.length === 0) {
-      throw new Error('Pinterest requires an uploaded image.');
+    if (!isDraft) {
+      if (targetPlatforms.includes('pinterest') && !cleanOverrides.pinterest?.boardId && !defaultPinterestBoard) {
+        throw new Error('Select a Pinterest board before publishing.');
+      }
+      if (targetPlatforms.includes('pinterest') && mediaIds.length === 0) {
+        throw new Error('Pinterest requires an uploaded image.');
+      }
     }
     return {
       title: title || undefined,
       text: body,
       body,
-      platforms: selected,
+      platforms: targetPlatforms,
       targets,
       mediaIds,
       platformOverrides: cleanOverrides,
-      scheduledAt: scheduledAt ? new Date(scheduledAt).toISOString() : null,
+      scheduledAt: publishNow ? null : scheduledAt ? new Date(scheduledAt).toISOString() : null,
       status,
+      publishNow,
       idempotencyKey,
     };
   };
@@ -147,9 +158,11 @@ export default function Composer({ locale: _locale }: { locale: Locale }) {
     setError(null);
     setResult(null);
     try {
-      const payload = buildPayload(mode === 'draft' ? 'draft' : mode === 'schedule' ? 'scheduled' : undefined);
+      const payload = buildPayload(
+        mode === 'draft' ? 'draft' : mode === 'schedule' ? 'scheduled' : undefined,
+        mode === 'publish',
+      );
       if (mode === 'schedule' && !scheduledAt) throw new Error('Choose a future date and time.');
-      if (mode === 'publish') payload.scheduledAt = null;
       const res = mode === 'publish'
         ? await api.publish.create(payload)
         : await api.posts.create(payload);

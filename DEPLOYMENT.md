@@ -223,7 +223,8 @@ Worker upload/delete permission; the probe Worker is deleted in the same run.
 
 - [x] Deploy the Worker and dashboard; health check and authenticated endpoints pass.
 - [x] Apply D1 migrations; verify R2, queue producer/consumer and cron.
-- [ ] Review/merge the implementation PR and run **Deploy to Cloudflare** to apply `0002`.
+- [ ] Review/merge the Phase 3 PR and run **Deploy to Cloudflare** through both protected gates; Gate 1 applies/verifies `0004_admin_auth.sql`.
+- [ ] Open the dashboard and complete first-run owner password setup using the existing `SAP_API_KEY` (see `docs/PHASE3_ACTIVATION.md`).
 - [ ] Add OAuth credentials for the platforms you will use and register the callbacks listed below.
 - [ ] Add at least one AI provider key.
 - [ ] Connect accounts, select a Pinterest board, and run a controlled publish test (only after OAuth credentials are configured and you explicitly authorize publishing).

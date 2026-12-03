@@ -38,45 +38,41 @@ export type AIEngineConfig = {
 
 export class AIEngine {
   private providers = new Map<string, AIProvider>();
+  private configured = new Set<string>();
+  private defaultProvider: string;
+  private defaultModel?: string;
 
   constructor(config: AIEngineConfig = {}) {
-    this.register(new OpenAIProvider(config.openaiApiKey));
-    this.register(new AnthropicProvider(config.anthropicApiKey));
-    this.register(new GeminiProvider(config.geminiApiKey));
     this.defaultProvider = config.defaultProvider ?? 'openai';
+    this.defaultModel = config.defaultModel?.trim() || undefined;
+    this.registerBuiltin(new OpenAIProvider(config.openaiApiKey), Boolean(config.openaiApiKey));
+    this.registerBuiltin(new AnthropicProvider(config.anthropicApiKey), Boolean(config.anthropicApiKey));
+    this.registerBuiltin(new GeminiProvider(config.geminiApiKey), Boolean(config.geminiApiKey));
   }
 
-  private defaultProvider: string;
+  private registerBuiltin(provider: AIProvider, configured: boolean): void {
+    this.providers.set(provider.id, provider);
+    if (configured) this.configured.add(provider.id);
+  }
 
-  /** Register a provider (also allows custom providers to be added later). */
+  /** Register a custom provider (used by tests/integrations with their own credential check). */
   register(provider: AIProvider): void {
     this.providers.set(provider.id, provider);
+    this.configured.add(provider.id);
   }
 
   /** List providers that actually have credentials configured. */
   configuredProviders(): Array<{ id: string; name: string }> {
     const out: Array<{ id: string; name: string }> = [];
     for (const p of this.providers.values()) {
-      try {
-        // Probe: calling generateText with an empty prompt will throw
-        // NotConfiguredProviderError if no key. We can't probe without a call,
-        // so we instead expose all registered providers and let callers check
-        // hasProviderCredentials().
-        out.push({ id: p.id, name: p.name });
-      } catch {
-        // ignore
-      }
+      if (this.configured.has(p.id)) out.push({ id: p.id, name: p.name });
     }
     return out;
   }
 
   /** True if the given provider id is registered and has a credential. */
   hasProviderCredentials(providerId: string): boolean {
-    const p = this.providers.get(providerId);
-    if (!p) return false;
-    // Providers are constructed lazily; credentials are validated on first use.
-    // If a provider has no API key, generateText() will throw NotConfiguredProviderError.
-    return true;
+    return this.configured.has(providerId);
   }
 
   private getProvider(id?: string): AIProvider {
@@ -85,7 +81,6 @@ export class AIEngine {
     if (!p) {
       throw new NotConfiguredProviderError(providerId ?? '(none)');
     }
-    // Best-effort credential check via generated message on first use below.
     return p;
   }
 
@@ -95,12 +90,25 @@ export class AIEngine {
     providerId?: string,
   ): Promise<AIEngineResult> {
     const provider = this.getProvider(providerId);
+    // The owner-configured default model only applies to the default provider;
+    // explicitly selecting another provider must not silently use a foreign
+    // model name. Per-call opts.model always wins.
+    const useDefaultModel = !providerId || providerId === this.defaultProvider;
+    const model = opts?.model ?? (useDefaultModel ? this.defaultModel : undefined);
+    const resolvedOpts = model ? { ...opts, model } : opts;
     try {
-      const text = await provider.generateText(prompt, opts);
+      const response = await provider.generateText(prompt, resolvedOpts);
+      const text = typeof response === 'string' ? response : response.text;
       if (typeof text !== 'string' || !text.trim()) {
         throw new AIProviderError(provider.id, 'The AI provider returned an empty response.', 502, false);
       }
-      return { text: text.trim(), provider: provider.id, model: opts?.maxTokens ? undefined : undefined };
+      const metadata = typeof response === 'string' ? null : response;
+      return {
+        text: text.trim(),
+        provider: provider.id,
+        model: metadata?.model ?? model ?? null,
+        usage: metadata?.usage ?? null,
+      };
     } catch (err) {
       if (err instanceof NotConfiguredProviderError) throw err;
       if (err instanceof AIProviderError) throw err;

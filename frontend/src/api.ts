@@ -18,6 +18,36 @@ let apiKey: string | null = typeof localStorage !== 'undefined'
   : null;
 
 let unauthorizedHandler: (() => void) | null = null;
+let sessionAuthPreferred = false;
+
+/** Prefer the HttpOnly session cookie even if an older API key is stored. */
+export function setSessionAuthPreferred(value: boolean) {
+  sessionAuthPreferred = value;
+}
+
+function cookieValue(name: string): string | null {
+  if (typeof document === 'undefined') return null;
+  for (const part of document.cookie.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq < 0) continue;
+    if (part.slice(0, eq).trim() === name) return part.slice(eq + 1).trim() || null;
+  }
+  return null;
+}
+
+/** CSRF token for cookie-authenticated unsafe requests (double-submit). */
+function csrfHeader(): Record<string, string> {
+  const token = cookieValue('sap_csrf');
+  return token ? { 'X-CSRF-Token': token } : {};
+}
+
+function authHeaders(method: string): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (apiKey && !sessionAuthPreferred) headers.Authorization = `Bearer ${apiKey}`;
+  const m = method.toUpperCase();
+  if (m !== 'GET' && m !== 'HEAD' && m !== 'OPTIONS') Object.assign(headers, csrfHeader());
+  return headers;
+}
 
 export function setUnauthorizedHandler(handler: (() => void) | null) {
   unauthorizedHandler = handler;
@@ -64,17 +94,17 @@ export async function verifyApiKey(key: string): Promise<void> {
 }
 
 async function uploadFile(path: string, file: File): Promise<any> {
-  if (!apiKey) throw new Error('API key is not set.');
   const form = new FormData();
   form.append('file', file);
   const res = await fetch(`${API_BASE}${path}`, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${apiKey}` },
+    headers: authHeaders('POST'),
+    credentials: 'same-origin',
     body: form,
   });
   if (res.status === 401) {
     unauthorizedHandler?.();
-    throw new Error('Unauthorized — re-enter the API key.');
+    throw new Error('Unauthorized — sign in again or re-enter the API key.');
   }
   if (!res.ok) {
     const body = await res.text().catch(() => '');
@@ -84,16 +114,16 @@ async function uploadFile(path: string, file: File): Promise<any> {
 }
 
 async function request(path: string, opts: RequestInit = {}): Promise<Response> {
-  // Health is public; every other endpoint requires the key.
-  if (!apiKey && !path.startsWith('/api/v1/health')) {
-    throw new Error('API key is not set. Enter the Worker SAP_API_KEY in Settings.');
-  }
-  const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(opts.headers as Record<string, string>) };
-  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-  const res = await fetch(`${API_BASE}${path}`, { ...opts, headers });
+  const method = (opts.method || 'GET').toUpperCase();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...authHeaders(method),
+    ...(opts.headers as Record<string, string>),
+  };
+  const res = await fetch(`${API_BASE}${path}`, { ...opts, headers, credentials: 'same-origin' });
   if (res.status === 401) {
     unauthorizedHandler?.();
-    throw new Error('Unauthorized — the API key was rejected. Re-enter the Worker SAP_API_KEY.');
+    throw new Error('Unauthorized — sign in again or re-enter the Worker SAP_API_KEY.');
   }
   if (!res.ok) {
     const body = await res.text().catch(() => '');
@@ -101,6 +131,59 @@ async function request(path: string, opts: RequestInit = {}): Promise<Response> 
   }
   return res;
 }
+
+async function adminRequest(path: string, opts: RequestInit = {}, bearer?: string): Promise<any> {
+  const method = (opts.method || 'GET').toUpperCase();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(method !== 'GET' && method !== 'HEAD' ? csrfHeader() : {}),
+    ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+    ...(opts.headers as Record<string, string>),
+  };
+  const res = await fetch(`${API_BASE}${path}`, { ...opts, headers, credentials: 'same-origin' });
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    let message = `API error ${res.status}: ${body.slice(0, 200)}`;
+    try {
+      const parsed = JSON.parse(body) as { error?: { message?: string } };
+      if (parsed.error?.message) message = parsed.error.message;
+    } catch {
+      // Keep the bounded fallback text.
+    }
+    throw new Error(message);
+  }
+  return res.json();
+}
+
+export type AdminSessionStatus = {
+  authenticated: boolean;
+  passwordConfigured: boolean;
+  user?: { id: string; email: string | null };
+};
+
+export const adminAuth = {
+  session: () => adminRequest('/api/v1/auth/admin/session'),
+  login: (email: string, password: string) =>
+    adminRequest('/api/v1/auth/admin/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
+  setup: (email: string, password: string, apiKeyValue: string) =>
+    adminRequest(
+      '/api/v1/auth/admin/setup',
+      { method: 'POST', body: JSON.stringify({ email, password }) },
+      normalizeKey(apiKeyValue),
+    ),
+  logout: () => adminRequest('/api/v1/auth/admin/logout', { method: 'POST' }),
+  resetWithApiKey: (password: string, apiKeyValue: string) =>
+    adminRequest(
+      '/api/v1/auth/admin/reset',
+      { method: 'POST', body: JSON.stringify({ password }) },
+      normalizeKey(apiKeyValue),
+    ),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    adminRequest('/api/v1/auth/admin/password', {
+      method: 'PATCH',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    }),
+};
 
 export async function getJSON(path: string): Promise<any> {
   const res = await request(path);

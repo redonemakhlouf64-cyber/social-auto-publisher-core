@@ -46,6 +46,16 @@ export function publicCallbackPolicy(): RateLimitPolicy {
   return policy('public-callback', 30);
 }
 
+/** Password login: slow brute force from a single IP. */
+export function loginIpPolicy(): RateLimitPolicy {
+  return policy('login-ip', 20, 15 * 60_000);
+}
+
+/** Password login: independent per-account bucket so rotating IPs is not enough. */
+export function loginAccountPolicy(): RateLimitPolicy {
+  return policy('login-account', 10, 15 * 60_000);
+}
+
 /** Sensitive mutation routes get a tighter authenticated-key bucket. */
 export function authenticatedPolicy(method: string, pathname: string): RateLimitPolicy {
   const path = pathname.toLowerCase();

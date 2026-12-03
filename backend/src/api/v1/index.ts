@@ -5,6 +5,7 @@
 import type { Env } from '../../types';
 import { Router } from './router';
 import { accountsRoutes } from './accounts';
+import { adminAuthRoutes } from './adminAuth';
 import { authRoutes } from './auth';
 import { postsRoutes } from './posts';
 import { aiRoutes } from './ai';
@@ -20,6 +21,7 @@ import { browserRoutes } from './browser';
 export function createV1Router(env: Env) {
   const r = new Router();
   r.use('/accounts', accountsRoutes(env));
+  r.use('/auth/admin', adminAuthRoutes(env));
   r.use('/auth', authRoutes(env));
   r.use('/posts', postsRoutes(env));
   r.use('/publish', publishRoutes(env));

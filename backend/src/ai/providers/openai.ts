@@ -3,7 +3,7 @@
  * Endpoint: https://api.openai.com/v1/chat/completions
  */
 
-import type { AIGenerateOpts } from '../../types';
+import type { AIGenerateOpts, AIProviderResponse } from '../../types';
 import { BaseAIProvider, AIProviderError, NotConfiguredProviderError, aiProviderFetch } from './base';
 
 export class OpenAIProvider extends BaseAIProvider {
@@ -14,9 +14,9 @@ export class OpenAIProvider extends BaseAIProvider {
     super();
   }
 
-  async generateText(prompt: string, opts?: AIGenerateOpts): Promise<string> {
+  async generateText(prompt: string, opts?: AIGenerateOpts): Promise<AIProviderResponse> {
     if (!this.apiKey) throw new NotConfiguredProviderError(this.id);
-    const model = opts?.maxTokens ? 'gpt-4o-mini' : 'gpt-4o-mini';
+    const model = opts?.model?.trim() || 'gpt-4o-mini';
     const body: Record<string, unknown> = {
       model,
       messages: [{ role: 'user', content: prompt }],
@@ -39,12 +39,22 @@ export class OpenAIProvider extends BaseAIProvider {
     }
 
     const data = (await res.json()) as {
+      model?: string;
       choices?: Array<{ message?: { content?: string } }>;
+      usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
       error?: unknown;
     };
     if (data.error) {
       throw new AIProviderError(this.id, JSON.stringify(data.error), undefined, true);
     }
-    return data.choices?.[0]?.message?.content ?? '';
+    return {
+      text: data.choices?.[0]?.message?.content ?? '',
+      model: data.model ?? model,
+      usage: {
+        inputTokens: data.usage?.prompt_tokens,
+        outputTokens: data.usage?.completion_tokens,
+        totalTokens: data.usage?.total_tokens,
+      },
+    };
   }
 }

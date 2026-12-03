@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import {
   LayoutDashboard, Edit3, Calendar, Users, Clock, BarChart, Settings as SettingsIcon,
-  Menu, X, Shield, Send, Activity, Globe, BookOpen,
+  Menu, X, Shield, Send, Activity, Globe, BookOpen, LogOut,
 } from 'lucide-react';
 import { t, LOCALE_NAMES, Locale } from '../i18n';
 
@@ -15,6 +15,8 @@ type Props = {
   setLocale: (l: Locale) => void;
   setDir: (d: 'ltr' | 'rtl') => void;
   apiKeySet: boolean;
+  authMethod: 'session' | 'api-key' | null;
+  onLogout?: () => void;
 };
 
 const ICONS: Record<View, any> = {
@@ -53,6 +55,8 @@ export default function Layout({
   setLocale,
   setDir,
   apiKeySet,
+  authMethod,
+  onLogout,
 }: Props) {
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -168,17 +172,21 @@ export default function Layout({
               <SettingsIcon className="h-5 w-5" />
             </button>
             <div className="hidden lg:flex items-center gap-2 px-3 py-1.5 bg-white border border-gray-200 rounded-md">
-              <span className="text-xs text-gray-500">{t(locale, 'apiKey')}:</span>
-              {apiKeySet ? (
-                <span className="text-xs text-green-600 flex items-center gap-1">
-                  <Shield className="h-3 w-3" /> set
-                </span>
-              ) : (
+              <Shield className="h-3 w-3 text-green-600" />
+              <span className="text-xs text-gray-600">
+                {authMethod === 'session'
+                  ? 'Owner session'
+                  : apiKeySet
+                    ? 'API key'
+                    : 'Signed out'}
+              </span>
+              {onLogout && (
                 <button
-                  onClick={() => setView('settings')}
-                  className="text-xs text-red-600 underline hover:text-red-700"
+                  onClick={onLogout}
+                  className="ml-2 inline-flex items-center gap-1 text-xs text-gray-600 hover:text-red-700"
+                  title="Sign out"
                 >
-                  not set — configure
+                  <LogOut className="h-3 w-3" /> Sign out
                 </button>
               )}
             </div>

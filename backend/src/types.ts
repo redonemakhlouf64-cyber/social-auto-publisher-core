@@ -224,6 +224,26 @@ export type ApiKey = {
   createdAt: string;
 };
 
+export type AdminCredential = {
+  userId: string;
+  email: string;
+  passwordHash: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type AdminSession = {
+  id: string;
+  userId: string;
+  csrfHash: string;
+  createdAt: string;
+  lastSeenAt: string;
+  expiresAt: string;
+  revokedAt?: string | null;
+  userAgent?: string | null;
+  ip?: string | null;
+};
+
 export type Env = {
   DB: D1Database;
   MEDIA: R2Bucket;
@@ -292,10 +312,23 @@ export type SocialAdapter = {
   listBoards?(accessToken: string): Promise<Array<{ id: string; name: string }>>;
 };
 
+export type AIProviderUsage = {
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+};
+
+export type AIProviderResponse = {
+  text: string;
+  model?: string;
+  usage?: AIProviderUsage;
+};
+
 export type AIProvider = {
   id: string;
   name: string;
-  generateText(prompt: string, opts?: AIGenerateOpts): Promise<string>;
+  /** Providers may return structured metadata; the engine also accepts a bare string. */
+  generateText(prompt: string, opts?: AIGenerateOpts): Promise<string | AIProviderResponse>;
 };
 
 export type AIGenerateOpts = {
@@ -304,6 +337,8 @@ export type AIGenerateOpts = {
   locale?: string;
   brandVoice?: string;
   platform?: Platform;
+  /** Provider model override. DEFAULT_AI_MODEL is applied by the engine. */
+  model?: string;
 };
 
 export type AIEngineResult = {

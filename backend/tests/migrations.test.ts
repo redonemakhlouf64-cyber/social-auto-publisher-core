@@ -12,11 +12,12 @@ function migration(name: string): string {
 }
 
 describe('database migrations', () => {
-  it('applies 0001, 0002, and 0003 to a fresh SQLite database', async () => {
+  it('applies 0001 through 0004 to a fresh SQLite database', async () => {
     const d1 = new SqliteD1Database();
     d1.exec(migration('0001_initial.sql'));
     d1.exec(migration('0002_unified_publishing.sql'));
     d1.exec(migration('0003_rate_limits.sql'));
+    d1.exec(migration('0004_admin_auth.sql'));
     const db = new Database(d1 as any);
 
     const tables = await db.queryAll<{ name: string }>(
@@ -31,6 +32,8 @@ describe('database migrations', () => {
       'delivery_attempts',
       'media',
       'rate_limits',
+      'admin_credentials',
+      'admin_sessions',
     ]) {
       expect(names).toContain(expected);
     }
@@ -39,6 +42,11 @@ describe('database migrations', () => {
     expect(postColumns.map((column) => column.name)).toContain('platform_overrides');
     const targetColumns = await db.queryAll<{ name: string }>('PRAGMA table_info(post_platform_targets)');
     expect(targetColumns.map((column) => column.name)).toEqual(expect.arrayContaining(['uncertain_at', 'idempotency_key']));
+    const adminCredentialColumns = await db.queryAll<{ name: string }>('PRAGMA table_info(admin_credentials)');
+    expect(adminCredentialColumns.map((column) => column.name)).toEqual(
+      expect.arrayContaining(['user_id', 'email', 'password_hash']),
+    );
+    expect(adminCredentialColumns.map((column) => column.name)).not.toContain('password');
 
     await db.query('INSERT INTO rate_limits (bucket, window_start, count, expires_at) VALUES (?1, ?2, ?3, ?4)', [
       'smoke',

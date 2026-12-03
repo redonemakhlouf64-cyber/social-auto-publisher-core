@@ -20,6 +20,8 @@ import type {
   DeliveryAttempt,
   BrowserProfile,
   BrowserJob,
+  AdminCredential,
+  AdminSession,
 } from './types';
 
 type RawRow = Record<string, unknown>;
@@ -918,6 +920,93 @@ export class Database {
     await this.query(
       'UPDATE api_keys SET last_used_at = datetime(\'now\') WHERE id = ?1',
       [id],
+    );
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Owner password authentication                                      */
+  /* ------------------------------------------------------------------ */
+
+  async ensureOwnerUser(userId: string, email: string | null): Promise<void> {
+    await this.query(
+      `INSERT OR IGNORE INTO users (id, email, role) VALUES (?1, ?2, 'owner')`,
+      [userId, email],
+    );
+  }
+
+  async getAdminCredential(userId: string): Promise<AdminCredential | null> {
+    return this.queryFirst<AdminCredential>(
+      'SELECT * FROM admin_credentials WHERE user_id = ?1',
+      [userId],
+    );
+  }
+
+  async getAdminCredentialByEmail(email: string): Promise<AdminCredential | null> {
+    return this.queryFirst<AdminCredential>(
+      'SELECT * FROM admin_credentials WHERE email = ?1',
+      [email.toLowerCase()],
+    );
+  }
+
+  async createAdminCredential(credential: Omit<AdminCredential, 'createdAt' | 'updatedAt'>): Promise<void> {
+    await this.query(
+      `INSERT INTO admin_credentials (user_id, email, password_hash, created_at, updated_at)
+       VALUES (?1, ?2, ?3, datetime('now'), datetime('now'))`,
+      [credential.userId, credential.email.toLowerCase(), credential.passwordHash],
+    );
+  }
+
+  async updateAdminPassword(userId: string, passwordHash: string): Promise<void> {
+    await this.query(
+      `UPDATE admin_credentials
+       SET password_hash = ?1, updated_at = datetime('now')
+       WHERE user_id = ?2`,
+      [passwordHash, userId],
+    );
+  }
+
+  async createAdminSession(session: AdminSession): Promise<void> {
+    await this.query(
+      `INSERT INTO admin_sessions
+       (id, user_id, csrf_hash, created_at, last_seen_at, expires_at, revoked_at, user_agent, ip)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8)`,
+      [
+        session.id,
+        session.userId,
+        session.csrfHash,
+        session.createdAt,
+        session.lastSeenAt,
+        session.expiresAt,
+        session.userAgent ?? null,
+        session.ip ?? null,
+      ],
+    );
+  }
+
+  async getAdminSession(id: string): Promise<AdminSession | null> {
+    return this.queryFirst<AdminSession>('SELECT * FROM admin_sessions WHERE id = ?1', [id]);
+  }
+
+  async touchAdminSession(id: string, lastSeenAt: string): Promise<void> {
+    await this.query(
+      'UPDATE admin_sessions SET last_seen_at = ?1 WHERE id = ?2 AND revoked_at IS NULL',
+      [lastSeenAt, id],
+    );
+  }
+
+  async revokeAdminSession(id: string): Promise<void> {
+    await this.query(
+      `UPDATE admin_sessions SET revoked_at = datetime('now')
+       WHERE id = ?1 AND revoked_at IS NULL`,
+      [id],
+    );
+  }
+
+  async revokeAllAdminSessions(userId: string): Promise<void> {
+    await this.query(
+      `UPDATE admin_sessions SET revoked_at = datetime('now')
+       WHERE user_id = ?1 AND revoked_at IS NULL`,
+      [userId],
     );
   }
 }

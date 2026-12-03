@@ -87,8 +87,10 @@ export default function Queue({ locale }: { locale: Locale }) {
                     <td className="px-4 py-2">{j.id.slice(0, 8)}</td>
                     <td className="px-4 py-2">{j.platform}</td>
                     <td className="px-4 py-2"><Badge status={j.status}>{j.status}</Badge></td>
-                    <td className="px-4 py-2 text-gray-600 text-xs">{j.nextRunAt ? new Date(j.nextRunAt).toLocaleString() : '—'}</td>
-                    <td className="px-4 py-2 text-gray-600 text-xs">{j.lastError ?? '—'}</td>
+                    <td className="px-4 py-2 text-gray-600 text-xs">
+                      {j.next_run_at || j.nextRunAt ? new Date(j.next_run_at || j.nextRunAt).toLocaleString() : '—'}
+                    </td>
+                    <td className="px-4 py-2 text-gray-600 text-xs">{j.last_error ?? j.lastError ?? '—'}</td>
                     <td className="px-4 py-2">
                       {(j.status === 'failed' || j.status === 'dlq') && (
                         <Button variant="danger" size="sm" onClick={() => handleRetry(j.id)}>

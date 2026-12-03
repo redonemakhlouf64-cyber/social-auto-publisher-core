@@ -23,6 +23,7 @@ async function makeEnv() {
   d1.exec(migration('0001_initial.sql'));
   d1.exec(migration('0002_unified_publishing.sql'));
   d1.exec(migration('0003_rate_limits.sql'));
+  d1.exec(migration('0004_admin_auth.sql'));
   const db = new Database(d1 as any);
   await db.setSetting('oauth_state:safe-state', JSON.stringify({
     platform: 'facebook',

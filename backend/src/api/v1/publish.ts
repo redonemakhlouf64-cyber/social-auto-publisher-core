@@ -27,6 +27,10 @@ export function publishRoutes(env: Env) {
         const post = await svc.getPost(payload.postId);
         if (!post || post.userId !== c.userId) throw new ApiError(404, 'NOT_FOUND', 'Post not found.');
         if (post.status === 'cancelled') throw new ApiError(409, 'POST_CANCELLED', 'Cancelled posts cannot be published.');
+        const existingTargets = await c.db.listTargetsByPost(post.id);
+        if (existingTargets.length === 0) {
+          throw new ApiError(400, 'MISSING_TARGETS', 'Attach at least one platform account before publishing.');
+        }
         const result = await svc.publishNow(payload.postId, c.userId);
         if (result.blocked) {
           throw new ApiError(
@@ -41,6 +45,9 @@ export function publishRoutes(env: Env) {
       const headerKey = _innerReq.headers.get('Idempotency-Key');
       if (headerKey && !payload.idempotencyKey) payload.idempotencyKey = headerKey;
       const input = await normalisePostPayload(c.db, c.userId, payload);
+      if (input.targets.length === 0) {
+        throw new ApiError(400, 'MISSING_TARGETS', 'Attach at least one platform account before publishing.');
+      }
       const created = await svc.createPost(input);
       if (created.post.status === 'scheduled' || payload.publishNow === false) {
         return json(
