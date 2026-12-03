@@ -4,7 +4,7 @@
  */
 
 import type { AIGenerateOpts } from '../../types';
-import { BaseAIProvider, AIProviderError, NotConfiguredProviderError } from './base';
+import { BaseAIProvider, AIProviderError, NotConfiguredProviderError, aiProviderFetch } from './base';
 
 export class GeminiProvider extends BaseAIProvider {
   readonly id = 'gemini';
@@ -25,7 +25,7 @@ export class GeminiProvider extends BaseAIProvider {
       },
     };
 
-    const res = await fetch(`${this.baseUrl}/models/${model}:generateContent?key=${this.apiKey}`, {
+    const res = await aiProviderFetch(this.id, `${this.baseUrl}/models/${model}:generateContent?key=${this.apiKey}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),

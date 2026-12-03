@@ -5,7 +5,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { AIEngine } from '../../src/ai/engine';
-import { NotConfiguredProviderError } from '../../src/ai/providers/base';
+import { NotConfiguredProviderError, AIProviderError } from '../../src/ai/providers/base';
 
 class FakeProvider {
   id = 'fake';
@@ -96,5 +96,58 @@ describe('AI engine', () => {
     const { engine } = makeEngine();
     const res = await engine.generatePostIdeas({ topic: 'إطلاق منتج جديد', locale: 'ar' });
     expect(typeof res.text).toBe('string');
+  });
+
+  it('rejects an empty provider response instead of returning blank content', async () => {
+    const { engine } = makeEngine();
+    (engine as any).register({
+      id: 'fake',
+      name: 'Fake Provider',
+      generateText: async () => '   ',
+    });
+    await expect(engine.generateText('hello')).rejects.toBeInstanceOf(AIProviderError);
+  });
+
+  it('wraps provider failures as a stable provider error', async () => {
+    const { engine, fake } = makeEngine();
+    fake.shouldFail = true;
+    await expect(engine.generateText('hello')).rejects.toMatchObject({
+      name: 'AIProviderError',
+      statusCode: 502,
+    });
+  });
+
+  it('builds platform- and locale-specific hashtag and image prompts', async () => {
+    const { engine, fake } = makeEngine();
+    await engine.generateHashtags({ topic: 'Launch', platform: 'pinterest', locale: 'ar', count: 4 });
+    await engine.generateImagePrompt({ topic: 'Launch', platform: 'pinterest', locale: 'ar', style: 'editorial' });
+    expect(fake.calls[0]).toContain('Generate 4 relevant hashtags');
+    expect(fake.calls[0]).toContain('Arabic');
+    expect(fake.calls[0]).toContain('pinterest');
+    expect(fake.calls[1]).toContain('editorial');
+    expect(fake.calls[1]).toContain('Pinterest');
+    expect(fake.calls[1]).toContain('Arabic');
+  });
+
+  it('supports short and long English content without truncating the prompt', async () => {
+    const { engine, fake } = makeEngine();
+    await engine.writeCaption({ topic: 'Hi', platform: 'x', locale: 'en' });
+    const longArticle = 'A'.repeat(8_000);
+    await engine.rewriteContent({ original: longArticle, platform: 'facebook', locale: 'en' });
+    expect(fake.calls[0]).toContain('Write ONE x post');
+    expect(fake.calls[1]).toContain(longArticle);
+  });
+
+  it('selects an explicitly requested provider', async () => {
+    const { engine } = makeEngine();
+    const other = {
+      id: 'other',
+      name: 'Other',
+      generateText: async () => 'OTHER',
+    };
+    (engine as any).register(other);
+    const res = await engine.generateText('hello', undefined, 'other');
+    expect(res.provider).toBe('other');
+    expect(res.text).toBe('OTHER');
   });
 });

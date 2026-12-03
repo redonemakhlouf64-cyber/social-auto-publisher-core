@@ -6,6 +6,7 @@
 import type { PublishResult, Platform } from '../types';
 import { decrypt } from '../crypto';
 import { sanitizeErrorText, sanitizeRawResponse } from '../security/redact';
+import { externalRequestSignal } from '../security/http';
 
 export class AdapterError extends Error {
   constructor(
@@ -111,7 +112,10 @@ export async function platformFetch(
   input: RequestInfo | URL,
   init?: RequestInit,
 ): Promise<Response> {
-  const res = await fetch(input, init);
+  const res = await fetch(input, {
+    ...init,
+    signal: externalRequestSignal(init?.signal),
+  });
   if (res.status === 429 || res.status === 403) {
     const retryAfter = res.headers.get('Retry-After') || res.headers.get('x-rate-limit-reset');
     const retryAfterSeconds = retryAfter ? parseInt(retryAfter, 10) : undefined;

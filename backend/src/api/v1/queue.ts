@@ -65,6 +65,12 @@ export function queueRoutes(env: Env) {
       const targets = await c.db.listTargetsByPost(job.postId);
       const target = targets.find((t) => t.accountId === job.accountId && t.platform === job.platform);
       if (!target) throw new ApiError(404, 'NOT_FOUND', 'Delivery not found.');
+      if (post.status === 'cancelled') {
+        throw new ApiError(409, 'POST_CANCELLED', 'Cancelled posts cannot be retried.');
+      }
+      if (target.status === 'publishing') {
+        throw new ApiError(409, 'ACTIVE_DELIVERY', 'A publish attempt is currently in progress. Wait for it to finish before retrying.');
+      }
       if (target.platformPostId || target.status === 'published') {
         throw new ApiError(409, 'ALREADY_PUBLISHED', 'This delivery already published successfully and cannot be retried.');
       }

@@ -214,6 +214,12 @@ export function postsRoutes(env: Env) {
       if (!post || post.userId !== c.userId) throw new ApiError(404, 'NOT_FOUND', 'Post not found.');
       const target = await c.db.getTarget(ctx.params.targetId);
       if (!target || target.postId !== post.id) throw new ApiError(404, 'NOT_FOUND', 'Delivery not found.');
+      if (post.status === 'cancelled') {
+        throw new ApiError(409, 'POST_CANCELLED', 'Cancelled posts cannot be retried.');
+      }
+      if (target.status === 'publishing') {
+        throw new ApiError(409, 'ACTIVE_DELIVERY', 'A publish attempt is currently in progress. Wait for it to finish before retrying.');
+      }
       if (target.platformPostId || target.status === 'published') {
         throw new ApiError(409, 'ALREADY_PUBLISHED', 'This delivery already published successfully and cannot be retried.');
       }
@@ -224,6 +230,11 @@ export function postsRoutes(env: Env) {
           'The platform may already have accepted this post. Retrying can create a duplicate. Send confirmUncertain=true to retry explicitly.',
         );
       }
+      const key = `${post.id}:target:${target.id}`;
+      const existing = await c.db.getJobByIdempotencyKey(key);
+      if (existing?.status === 'processing') {
+        throw new ApiError(409, 'ACTIVE_DELIVERY', 'A publish attempt is currently in progress. Wait for it to finish before retrying.');
+      }
       const wasUncertain = Boolean(target.uncertainAt);
       await c.db.updateTarget(target.id, {
         status: 'scheduled',
@@ -233,8 +244,6 @@ export function postsRoutes(env: Env) {
         retryCount: 0,
       });
       await c.db.updatePost(post.id, { status: 'publishing', publishedAt: null });
-      const key = `${post.id}:target:${target.id}`;
-      const existing = await c.db.getJobByIdempotencyKey(key);
       let jobId: string;
       if (existing) {
         await c.db.closeOpenDeliveryAttempts(

@@ -15,7 +15,7 @@ import type {
 import { OpenAIProvider } from './providers/openai';
 import { AnthropicProvider } from './providers/anthropic';
 import { GeminiProvider } from './providers/gemini';
-import { NotConfiguredProviderError } from './providers/base';
+import { NotConfiguredProviderError, AIProviderError } from './providers/base';
 import {
   postIdeas,
   writeCaption,
@@ -97,10 +97,14 @@ export class AIEngine {
     const provider = this.getProvider(providerId);
     try {
       const text = await provider.generateText(prompt, opts);
-      return { text, provider: provider.id, model: opts?.maxTokens ? undefined : undefined };
+      if (typeof text !== 'string' || !text.trim()) {
+        throw new AIProviderError(provider.id, 'The AI provider returned an empty response.', 502, false);
+      }
+      return { text: text.trim(), provider: provider.id, model: opts?.maxTokens ? undefined : undefined };
     } catch (err) {
       if (err instanceof NotConfiguredProviderError) throw err;
-      throw err;
+      if (err instanceof AIProviderError) throw err;
+      throw new AIProviderError(provider.id, 'The AI provider request failed.', 502, true);
     }
   }
 

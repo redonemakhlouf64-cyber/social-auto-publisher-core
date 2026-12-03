@@ -4,7 +4,7 @@
  */
 
 import type { AIGenerateOpts } from '../../types';
-import { BaseAIProvider, AIProviderError, NotConfiguredProviderError } from './base';
+import { BaseAIProvider, AIProviderError, NotConfiguredProviderError, aiProviderFetch } from './base';
 
 export class AnthropicProvider extends BaseAIProvider {
   readonly id = 'anthropic';
@@ -23,7 +23,7 @@ export class AnthropicProvider extends BaseAIProvider {
       messages: [{ role: 'user', content: prompt }],
     };
 
-    const res = await fetch(`${this.baseUrl}/messages`, {
+    const res = await aiProviderFetch(this.id, `${this.baseUrl}/messages`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

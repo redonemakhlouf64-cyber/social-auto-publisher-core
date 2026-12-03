@@ -37,7 +37,12 @@ export function authRoutes(env: Env) {
         const dashboardUrl = new URL(`${appUrl}/dashboard/accounts`);
         dashboardUrl.searchParams.set('error', 'oauth_failed');
         dashboardUrl.searchParams.set('platform', platform);
-        dashboardUrl.searchParams.set('message', err instanceof Error ? err.message : String(err));
+        // Never echo an upstream provider error into a URL. It can contain
+        // authorization codes, tokens, or account details. Only our own
+        // bounded state-validation markers are safe to surface.
+        const safeReasons = new Set(['MISSING_OAUTH_STATE', 'INVALID_OAUTH_STATE', 'EXPIRED_OAUTH_STATE']);
+        const reason = err instanceof Error && safeReasons.has(err.message) ? err.message : 'oauth_failed';
+        dashboardUrl.searchParams.set('reason', reason);
         return Response.redirect(dashboardUrl.toString(), 302);
       }
     });
