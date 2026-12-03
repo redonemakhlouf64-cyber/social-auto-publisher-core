@@ -1,11 +1,8 @@
 # Implementation Status
 
-Date: 2026-12-02
-Branch: `integration/research-and-secure-browser-bridge`
-Base: `main` @ `2758f7b`
-
-This work is **not merged and not deployed**. `main` and production remain
-unchanged pending authorization.
+Date: 2026-12-03
+Merged to `main`: `cdd5c46` (PR #1 from `integration/research-and-secure-browser-bridge`, latest baseline `7d9fe5e`)
+Deployment Status: **Not yet deployed to production Worker** (production Worker remains on pre-merge version `902ab618-e7f5-4b6c-96aa-c68cd8be546f`; migrations `0002` and `0003` remain unapplied remotely pending Gate 1 and Gate 2 approvals).
 
 ## Status by feature
 

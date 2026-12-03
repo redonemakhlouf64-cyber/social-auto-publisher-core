@@ -112,7 +112,9 @@ Order is correct: 0002 adds tables referenced by 0003? No — 0003 is independen
 
 ## 4. Deployment Workflow Security Assessment
 
-### Workflow: `.github/workflows/deploy.yml`
+> **Superseded (2026-12-03):** The table below reflects the earlier single-job workflow (`environment: production`) on `e9563f2`. That single-environment design did not enforce independent approvals between Gate 1 and Gate 2 and has been replaced in `.github/workflows/deploy.yml` by two separate jobs (`migrate` on `production-migrations` and `deploy` on `production-worker` with `needs: [migrate]` and `skip_migrations=true` rejection). See [`PRODUCTION_APPROVAL_GATES.md`](./PRODUCTION_APPROVAL_GATES.md), [`FINAL_OPERATIONAL_VALIDATION.md`](./FINAL_OPERATIONAL_VALIDATION.md), and [`UNIFIED_PRODUCTION_READINESS_REPORT.md`](./UNIFIED_PRODUCTION_READINESS_REPORT.md).
+
+### Workflow: `.github/workflows/deploy.yml` (Historical Pre-Split Snapshot)
 
 | Check | Finding |
 |-------|---------|
@@ -248,7 +250,9 @@ All listed tests are **read-only**:
 
 ## 9. Step-by-Step Safe Deployment Sequence
 
-### Pre-Deployment (Owner Actions)
+> **Superseded (2026-12-03):** Do not follow the legacy `skip_migrations: true` / single-environment sequence below. Use the two-gate sequence in [`PRODUCTION_DEPLOYMENT_RUNBOOK.md`](./PRODUCTION_DEPLOYMENT_RUNBOOK.md), [`PRODUCTION_APPROVAL_GATES.md`](./PRODUCTION_APPROVAL_GATES.md), and [`UNIFIED_PRODUCTION_READINESS_REPORT.md`](./UNIFIED_PRODUCTION_READINESS_REPORT.md).
+
+### Pre-Deployment (Historical Snapshot — Owner Actions)
 1. [ ] Verify CI green on `main` (`e9563f2`)
 2. [ ] Confirm all 5 approval gates understood
 3. [ ] Ensure GitHub Secrets configured: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `SAP_API_KEY`, `ENCRYPTION_KEY`, `APP_URL`, platform OAuth, AI keys (as needed)

@@ -3,24 +3,15 @@
 This document covers everything needed to take `social-auto-publisher-core`
 from the verified CI state to a live Cloudflare deployment.
 
-> **Current state:**
-> - **Live URL (main baseline):** https://social-auto-publisher-core.makhloufmohssine43.workers.dev
-> - The unified publishing work is on `integration/research-and-secure-browser-bridge` and is **not deployed**.
-> - CI baseline is green; local branch checks: 71 backend tests, 11 frontend tests, 6 bridge tests.
-> - `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are configured and have
->   the write permissions needed for Workers, D1, R2 and Queues. The
->   diagnostics workflow passed Worker upload/delete and R2 object probes.
-> - Remote D1 has 11 tables, 12 indexes, the owner seed, and
->   `0001_initial.sql` recorded in `d1_migrations`.
-> - R2 bucket `social-auto-publisher-core-media` exists and passed a
->   write/read/delete probe.
-> - Queue `social-publish-queue` has the Worker as producer and consumer.
-> - The Worker, dashboard assets, runtime secrets and cron trigger
->   (`*/5 * * * *`) are deployed; the health check is green.
-> - `SAP_API_KEY` and `ENCRYPTION_KEY` GitHub Secrets are set, and
->   `APP_URL` is set to the live URL.
-> - Remaining work is third-party configuration: OAuth apps, an AI provider
->   key, and account authorization. No social account is connected yet.
+> **Current state (2026-12-03):**
+> - **Live URL (pre-PR#1 baseline):** https://social-auto-publisher-core.makhloufmohssine43.workers.dev (Version ID `902ab618-e7f5-4b6c-96aa-c68cd8be546f`, deployed `2026-12-02T10:35:02Z` from `2758f7b`)
+> - PR #1 (`integration/research-and-secure-browser-bridge`) is merged into `main` (`cdd5c46`), but **not yet deployed** to the production Worker.
+> - GitHub Actions Secrets present (names only): `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `SAP_API_KEY`, `ENCRYPTION_KEY`.
+> - Historical `Cloudflare Diagnostics` run `46855087933` (`2026-12-02`) passed read checks, temporary Worker upload/delete probe, and R2 write/read/delete probe.
+> - Remote D1 (`social-auto-publisher-core`, `26e76cd2-a075-4867-a66e-69aa0afcdd43`) has `0001_initial.sql` applied; `0002_unified_publishing.sql` and `0003_rate_limits.sql` are **pending Gate 1**.
+> - R2 bucket `social-auto-publisher-core-media` and Queue `social-publish-queue` exist.
+> - See [`docs/UNIFIED_PRODUCTION_READINESS_REPORT.md`](./docs/UNIFIED_PRODUCTION_READINESS_REPORT.md) and [`docs/PRODUCTION_APPROVAL_GATES.md`](./docs/PRODUCTION_APPROVAL_GATES.md) for the two-gate approval workflow (`production-migrations` -> `production-worker`).
+> - Remaining third-party configuration: OAuth apps, an AI provider key, and account authorization. No social account is connected yet.
 
 Never paste credentials into chat or commit them. Use GitHub Secrets for CI and
 Cloudflare secret management for Worker runtime secrets.
@@ -107,41 +98,38 @@ configured" error; it never fakes generation.
 The deploy workflow reads these GitHub Secrets and pushes them to the Worker
 after each deploy. Values are never printed.
 
-## 4. Deploy
+## 4. Deploy (Two-Gate Approval Workflow)
 
-GitHub → **Actions** → **Deploy to Cloudflare** → **Run workflow**, or:
+GitHub → **Actions** → **Deploy to Cloudflare** → **Run workflow** on `main` (with `skip_migrations=false`).
 
-```bash
-gh workflow run deploy.yml
-```
+The workflow enforces two separate jobs on two separate protected GitHub Environments (see [`docs/PRODUCTION_APPROVAL_GATES.md`](./docs/PRODUCTION_APPROVAL_GATES.md)):
 
-The workflow:
+1. **Gate 1 (`migrate` job, environment `production-migrations`):**
+   - Rejects `skip_migrations=true` (cannot bypass Gate 1).
+   - Verifies Cloudflare credential secrets and executes **read-only** API `GET` checks (note: read checks do not prove write permissions).
+   - Applies pending remote D1 migrations (`0002_unified_publishing.sql`, `0003_rate_limits.sql`) and confirms `0001`, `0002`, and `0003` appear in `wrangler d1 migrations list --remote`.
+   - Never deploys Worker code or writes secrets.
+2. **Gate 2 (`deploy` job, environment `production-worker`, `needs: [migrate]`):**
+   - Requires a **fresh, independent owner approval** after Gate 1 succeeds.
+   - Re-verifies migrations (`0001`, `0002`, `0003`) are applied, runs backend/frontend checks and build, deploys Worker + assets, syncs existing GitHub Secrets (`APP_URL` falls back to `DEPLOY_URL`), and runs read-only `/api/v1/health` and `/` smoke checks.
+   - Never runs `d1 migrations apply`.
 
-1. Verifies credentials, then verifies D1 / R2 / Queues / Workers scopes.
-2. Runs backend and frontend checks and builds the dashboard.
-3. Applies pending D1 migrations (idempotent). Migration `0002_unified_publishing.sql` adds overrides, attempt history, idempotency keys, uncertain state, and browser metadata tables.
-4. Deploys the Worker and assets and captures the `workers.dev` URL.
-5. Syncs Worker runtime secrets from GitHub Secrets.
-6. Sets `APP_URL` to the deployed URL unless an `APP_URL` secret is set.
-7. Smoke-tests `/api/v1/health` with retries.
-
-Advanced inputs (only when managing infrastructure out-of-band):
-
-- `skip_migrations=true` — skip the remote D1 migration step.
-- `workers_only=true` — only verify Workers scope (skip D1/R2/Queues checks).
+Input notes:
+- `skip_migrations=true` is rejected by Gate 1 and blocks Gate 2.
+- `workers_only=true` limits Gate 2's optional R2/Queues read-only preflight checks (Gate 1 always checks D1 read access).
 
 ## 5. D1 migrations
 
 The remote database already has `0001_initial.sql` applied and recorded in
-`d1_migrations`. Migration `0002_unified_publishing.sql` is additive and must be
-applied before deploying this branch. The workflow runs:
+`d1_migrations`. Additive migrations `0002_unified_publishing.sql` and
+`0003_rate_limits.sql` must be applied via Gate 1 before deploying the new Worker:
 
 ```bash
 wrangler d1 migrations apply social-auto-publisher-core --remote --config ./wrangler.toml
 ```
 
-This is idempotent and only applies pending files. Existing posts, accounts,
-jobs, and tokens are preserved; the migration only adds columns/tables. Inspect
+Wrangler's `d1_migrations` ledger ensures each migration file runs only once
+(`ALTER TABLE ... ADD COLUMN` is not idempotent if re-executed manually). Inspect
 status with:
 
 ```bash
@@ -150,9 +138,7 @@ wrangler d1 migrations list social-auto-publisher-core --remote --config ./wrang
 
 Database: `social-auto-publisher-core` (`26e76cd2-a075-4867-a66e-69aa0afcdd43`).
 
-> The initial migration previously failed because SQLite/D1 requires
-> `DEFAULT (datetime('now'))` (parenthesized) instead of
-> `DEFAULT datetime('now')`. This is fixed in `0001_initial.sql`.
+> Note: D1 has no user-initiated snapshots, and the documented `.dump`/restore recovery procedure is currently **NOT TESTED** in staging (see `docs/FINAL_OPERATIONAL_VALIDATION.md`).
 
 ## 6. OAuth callback URLs
 
@@ -221,9 +207,9 @@ Worker upload/delete permission; the probe Worker is deleted in the same run.
 
 ## 9. Outstanding user configuration
 
-- [x] Deploy the Worker and dashboard; health check and authenticated endpoints pass.
-- [x] Apply D1 migrations; verify R2, queue producer/consumer and cron.
-- [ ] Review/merge the implementation PR and run **Deploy to Cloudflare** to apply `0002`.
+- [x] Baseline pre-PR#1 Worker (`902ab618-e7f5-4b6c-96aa-c68cd8be546f`) and `0001_initial.sql` deployed.
+- [ ] Merge the approval-gate/readiness PR to `main` and configure protected GitHub Environments `production-migrations` and `production-worker`.
+- [ ] Run **Deploy to Cloudflare** (`skip_migrations=false`): approve Gate 1 (`0002` + `0003`), then separately approve Gate 2 (Worker deploy + secret sync + smoke test).
 - [ ] Add OAuth credentials for the platforms you will use and register the callbacks listed below.
 - [ ] Add at least one AI provider key.
 - [ ] Connect accounts, select a Pinterest board, and run a controlled publish test (only after OAuth credentials are configured and you explicitly authorize publishing).

@@ -2,7 +2,7 @@
 
 Centralized, AI-powered social media publishing platform. Generate, edit, approve, schedule, publish, and monitor content across **X / Twitter**, **Facebook Pages**, and **Pinterest** from one dashboard and one REST API — self-hosted on **Cloudflare Workers + D1 + R2 + Queues**.
 
-> **Status:** Unified publishing, per-platform deliveries, media upload, integrations status, delivery monitor, and an optional isolated browser bridge are implemented on the `integration/research-and-secure-browser-bridge` branch. They are not merged or deployed yet. See [Deployment status](#deployment-status) and [docs/IMPLEMENTATION_STATUS.md](./docs/IMPLEMENTATION_STATUS.md).
+> **Status:** Unified publishing, per-platform deliveries, media upload, integrations status, delivery monitor, distributed rate limiting, and an optional isolated browser bridge are merged on `main` (`cdd5c46`). Production rollout is **gated and not yet executed**: production Worker remains on baseline version `902ab618-e7f5-4b6c-96aa-c68cd8be546f`, and migrations `0002`/`0003` remain unapplied remotely pending Gate 1 and Gate 2 owner approvals. See [Deployment status](#deployment-status) and [docs/UNIFIED_PRODUCTION_READINESS_REPORT.md](./docs/UNIFIED_PRODUCTION_READINESS_REPORT.md).
 
 ## Supported networks (official APIs only)
 
@@ -199,14 +199,12 @@ Locales: English (default), Arabic (RTL), French, German.
 
 - Public URL: **https://social-auto-publisher-core.makhloufmohssine43.workers.dev**
 - GitHub repository: ✅ `https://github.com/redonemakhlouf64-cyber/social-auto-publisher-core` (`main`)
-- Deployment: ✅ manual **Deploy to Cloudflare** workflow is green (Worker, assets, D1 migrations, runtime secret sync, health check).
-- Backend checks: ✅ typecheck, lint, 71/71 local tests pass (63 original + 8 new unified publishing).
-- Frontend checks: ✅ typecheck, lint, 11/11 tests, production build pass locally.
-- Browser bridge checks: ✅ 6/6 Node tests pass (HMAC/replay, URL allow-list, profile isolation, restart recovery).
-- Dashboard: ✅ production shell from `main` verified. New Composer/Delivery Monitor/Browser Bridge/API Docs views are implemented on the branch and pass local typecheck/lint/build; they are **not deployed**.
-- API: ✅ `/api/v1/health`, auth (401 without key, 200 with key), accounts, calendar, posts, queue, analytics, and AI provider status verified against production.
-- Database: ✅ remote D1 has `0001_initial.sql`. Migration `0002_unified_publishing.sql` is created and validated against a local SQLite copy; it is **not applied remotely**.
-- Deployment: ⏸ Not run for this branch. `main` remains the last deployed revision; deploy requires explicit authorization.
+- Baseline Worker deployment: Version `902ab618-e7f5-4b6c-96aa-c68cd8be546f` (deployed `2026-12-02T10:35:02Z` from pre-PR#1 `2758f7b`). Current `main` code is **not yet deployed** pending two-gate approval (`production-migrations` → `production-worker`).
+- Checks: ✅ CI on `main` green (`47078526114`), plus local workflow static validation (`node tests/workflow-static.mjs`), backend, frontend, and browser-bridge test suites.
+- Dashboard: ✅ pre-merge baseline shell verified in production. Unified Composer / Delivery Monitor / Browser Bridge / API Docs views are merged on `main` and pass build/test checks locally; they are **not yet deployed**.
+- API: ✅ `/api/v1/health`, auth (`401` without key, `200` with key), and baseline endpoints verified on the pre-merge deployment.
+- Database: ✅ remote D1 (`social-auto-publisher-core`, `26e76cd2-a075-4867-a66e-69aa0afcdd43`) has `0001_initial.sql`. Migrations `0002_unified_publishing.sql` and `0003_rate_limits.sql` are validated locally via `node:sqlite` and **pending Gate 1 remote execution**. D1 `.dump`/restore recovery is **NOT TESTED**.
+- Deployment: ⏸ Requires explicit two-gate owner approval (`production-migrations` for Gate 1, then `production-worker` for Gate 2). See [docs/PRODUCTION_APPROVAL_GATES.md](./docs/PRODUCTION_APPROVAL_GATES.md) and [docs/UNIFIED_PRODUCTION_READINESS_REPORT.md](./docs/UNIFIED_PRODUCTION_READINESS_REPORT.md).
 - R2: ✅ write → read → delete probe succeeds against `social-auto-publisher-core-media`.
 - Queue: ✅ `social-publish-queue` has the Worker as both producer and consumer.
 - Cron: ✅ `*/5 * * * *` trigger installed and observed running with no errors.

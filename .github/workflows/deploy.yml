@@ -1,16 +1,17 @@
 name: Deploy to Cloudflare
 
 on:
-  # Deployment is manual. It only runs after CI is green and the Cloudflare
-  # credentials have been added as GitHub Actions secrets.
+  # Deployment is manual. It only runs after CI is green and both protected
+  # GitHub Environments ("production-migrations" and "production-worker") are
+  # configured with required reviewers.
   workflow_dispatch:
     inputs:
       skip_migrations:
-        description: "Skip remote D1 migrations (use when migrations were applied out-of-band)"
+        description: "Forbidden in gated deployments (must remain false so Gate 1 runs and verifies D1 migrations)"
         type: boolean
         default: false
       workers_only:
-        description: "Only verify Workers scope (use when D1/R2/Queues are managed out-of-band)"
+        description: "Only verify Workers scope in Gate 2 preflight (Gate 1 always verifies D1 read access)"
         type: boolean
         default: false
 
@@ -18,10 +19,21 @@ concurrency:
   group: deploy-production
   cancel-in-progress: false
 
+# The workflow only reads the repository. All Cloudflare access is performed
+# through the account-scoped API token, not through GITHUB_TOKEN.
+permissions:
+  contents: read
+
 jobs:
-  deploy:
+  # =========================================================================
+  # GATE 1: Apply D1 migrations only.
+  # Requires explicit owner approval via the "production-migrations" environment.
+  # This job MUST NOT deploy Worker code or sync runtime secrets.
+  # =========================================================================
+  migrate:
+    name: Gate 1 — Apply D1 Migrations
     runs-on: ubuntu-latest
-    environment: production
+    environment: production-migrations
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -31,22 +43,35 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Preflight — verify deployment credentials
+      - name: Reject skipped migrations
+        # Gate 1 cannot be bypassed. If migrations were applied out-of-band,
+        # re-run with skip_migrations=false so Gate 1 verifies the applied
+        # migration ledger before Gate 2 is offered for approval.
+        if: ${{ inputs.skip_migrations == true }}
+        run: |
+          echo "::error::skip_migrations=true is not permitted for gated deployments. Re-run with skip_migrations=false so Gate 1 applies/verifies D1 migrations."
+          exit 1
+
+      - name: Preflight — verify Cloudflare credentials and read access
         run: |
           missing=0
           if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
-            echo "::error::CLOUDFLARE_API_TOKEN is not configured. Add it under Settings → Secrets and variables → Actions."
+            echo "::error::CLOUDFLARE_API_TOKEN is not configured. Add it under Settings -> Secrets and variables -> Actions."
             missing=1
           fi
           if [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
-            echo "::error::CLOUDFLARE_ACCOUNT_ID is not configured. Add it under Settings → Secrets and variables → Actions."
+            echo "::error::CLOUDFLARE_ACCOUNT_ID is not configured. Add it under Settings -> Secrets and variables -> Actions."
             missing=1
           fi
           [ "$missing" -eq 0 ] || exit 1
-          echo "Cloudflare deployment credentials are present."
+          echo "Cloudflare deployment credential secrets are present."
 
-          # Verify the token actually has the service scopes this deployment
-          # needs. Without this, failures surface later as misleading D1 errors.
+          # IMPORTANT: These are READ-ONLY GET checks.
+          # A 200 response proves only that the token can list/read the resource.
+          # It does NOT prove write access (D1 migrations write, R2 object write,
+          # Queue publish/consume, or Worker script upload/secrets write).
+          # Write capability is proven only when the real write step executes
+          # (migration apply in Gate 1; Worker deploy/secret sync in Gate 2).
           failed=0
           base="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
           check() {
@@ -57,26 +82,137 @@ jobs:
             ok="$(jq -r '.success // false' "$body" 2>/dev/null || echo false)"
             if [ "$code" != "200" ] || [ "$ok" != "true" ]; then
               msg="$(jq -r '.errors[0].message // "request failed"' "$body" 2>/dev/null || echo "request failed")"
-              echo "::error::CLOUDFLARE_API_TOKEN cannot access $name (HTTP $code: $msg). Grant this permission to the token."
+              echo "::error::CLOUDFLARE_API_TOKEN failed read check for $name (HTTP $code: $msg)."
               failed=1
             else
-              echo "$name access: OK"
+              echo "$name read access: OK (read-only check; write access not yet proven)"
             fi
             rm -f "$body"
           }
-          if [ "${{ inputs.workers_only }}" = "true" ]; then
-            check "Workers Scripts" "$base/workers/scripts"
-          else
-            check "D1" "$base/d1/database?per_page=1"
+          # Gate 1 always operates on D1, so D1 read access is always checked.
+          check "D1" "$base/d1/database?per_page=1"
+          if [ "${{ inputs.workers_only }}" != "true" ]; then
             check "Workers R2 Storage" "$base/r2/buckets"
             check "Queues" "$base/queues?per_page=1"
             check "Workers Scripts" "$base/workers/scripts"
           fi
           [ "$failed" -eq 0 ] || exit 1
-          echo "Cloudflare token service permissions verified."
+          echo "Gate 1 preflight read checks passed. D1 write permission will be proven by migration apply."
 
       - name: Install Wrangler
         run: npm install --global wrangler
+
+      - name: Apply D1 migrations (remote)
+        if: ${{ inputs.skip_migrations != true }}
+        # Idempotent via Wrangler's d1_migrations table: only pending files run.
+        run: |
+          echo "=== Applying D1 Migrations ==="
+          wrangler d1 migrations apply social-auto-publisher-core --remote --config ./wrangler.toml
+          echo "=== Migration Apply Complete ==="
+
+      - name: Verify migration status
+        if: ${{ inputs.skip_migrations != true }}
+        run: |
+          echo "=== Verifying Applied Migrations ==="
+          applied="$(wrangler d1 migrations list social-auto-publisher-core --remote --config ./wrangler.toml)"
+          printf '%s\n' "$applied"
+          for migration in 0001_initial 0002_unified_publishing 0003_rate_limits; do
+            if ! printf '%s\n' "$applied" | grep -q "$migration"; then
+              echo "::error::Expected migration $migration was not found in the applied list."
+              exit 1
+            fi
+          done
+          echo "Migrations 0001_initial, 0002_unified_publishing, and 0003_rate_limits confirmed applied."
+
+  # =========================================================================
+  # GATE 2: Verify schema, build/test, deploy Worker, sync secrets, smoke test.
+  # Requires a fresh independent owner approval via "production-worker".
+  # Depends on successful completion of Gate 1 (migrate).
+  # =========================================================================
+  deploy:
+    name: Gate 2 — Deploy Worker & Sync Secrets
+    runs-on: ubuntu-latest
+    environment: production-worker
+    needs: [migrate]
+    # Defence in depth: Gate 2 requires Gate 1 to succeed AND skip_migrations=false.
+    if: ${{ success() && !inputs.skip_migrations }}
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Preflight — verify Cloudflare credentials, read scopes, and required runtime secrets
+        env:
+          SAP_API_KEY: ${{ secrets.SAP_API_KEY }}
+          ENCRYPTION_KEY: ${{ secrets.ENCRYPTION_KEY }}
+        run: |
+          missing=0
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            echo "::error::CLOUDFLARE_API_TOKEN is not configured. Add it under Settings -> Secrets and variables -> Actions."
+            missing=1
+          fi
+          if [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "::error::CLOUDFLARE_ACCOUNT_ID is not configured. Add it under Settings -> Secrets and variables -> Actions."
+            missing=1
+          fi
+          if [ -z "${SAP_API_KEY:-}" ]; then
+            echo "::error::SAP_API_KEY GitHub secret is required."
+            missing=1
+          fi
+          if [ -z "${ENCRYPTION_KEY:-}" ]; then
+            echo "::error::ENCRYPTION_KEY GitHub secret is required."
+            missing=1
+          fi
+          [ "$missing" -eq 0 ] || exit 1
+          echo "Required Cloudflare and runtime GitHub secrets are present (values never printed)."
+
+          # Read-only Cloudflare API checks (proves read/list access only, not write).
+          failed=0
+          base="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          check() {
+            name="$1"; url="$2"
+            body="$(mktemp)"
+            code="$(curl -sS -o "$body" -w '%{http_code}' \
+              -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$url")"
+            ok="$(jq -r '.success // false' "$body" 2>/dev/null || echo false)"
+            if [ "$code" != "200" ] || [ "$ok" != "true" ]; then
+              msg="$(jq -r '.errors[0].message // "request failed"' "$body" 2>/dev/null || echo "request failed")"
+              echo "::error::CLOUDFLARE_API_TOKEN failed read check for $name (HTTP $code: $msg)."
+              failed=1
+            else
+              echo "$name read access: OK (read-only check; write access not yet proven)"
+            fi
+            rm -f "$body"
+          }
+          check "D1" "$base/d1/database?per_page=1"
+          check "Workers Scripts" "$base/workers/scripts"
+          if [ "${{ inputs.workers_only }}" != "true" ]; then
+            check "Workers R2 Storage" "$base/r2/buckets"
+            check "Queues" "$base/queues?per_page=1"
+          fi
+          [ "$failed" -eq 0 ] || exit 1
+          echo "Gate 2 preflight read checks passed. Worker write permission will be proven by deploy/secret sync."
+
+      - name: Install Wrangler
+        run: npm install --global wrangler
+
+      - name: Verify migrations were applied (Gate 1 prerequisite)
+        # Read-only defence in depth: confirm the schema expected by the new
+        # Worker is present before building or deploying Worker code.
+        run: |
+          applied="$(wrangler d1 migrations list social-auto-publisher-core --remote --config ./wrangler.toml)"
+          printf '%s\n' "$applied"
+          for migration in 0001_initial 0002_unified_publishing 0003_rate_limits; do
+            if ! printf '%s\n' "$applied" | grep -q "$migration"; then
+              echo "::error::Migration $migration is not applied; refusing to deploy the Worker."
+              exit 1
+            fi
+          done
+          echo "Gate 1 migrations (0001, 0002, 0003) confirmed; proceeding to build and Worker deployment."
 
       - name: Install backend dependencies
         working-directory: ./backend
@@ -98,12 +234,6 @@ jobs:
           npm test
           npm run build
 
-      - name: Apply D1 migrations (remote)
-        if: ${{ inputs.skip_migrations != true }}
-        # Idempotent: Wrangler records applied migrations in d1_migrations and
-        # only runs the ones that are still pending.
-        run: wrangler d1 migrations apply social-auto-publisher-core --remote --config ./wrangler.toml
-
       - name: Deploy Worker
         id: deploy
         # wrangler.toml is in the repository root, not ./backend.
@@ -118,8 +248,8 @@ jobs:
 
       - name: Sync Worker runtime secrets
         # Values come from GitHub Secrets and are never echoed. Required
-        # application secrets must exist; platform/AI credentials are optional
-        # so deployments work for any subset of integrations.
+        # application secrets must exist; platform/AI/bridge credentials are
+        # optional so deployments work for any subset of integrations.
         env:
           SAP_API_KEY: ${{ secrets.SAP_API_KEY }}
           ENCRYPTION_KEY: ${{ secrets.ENCRYPTION_KEY }}
@@ -170,17 +300,20 @@ jobs:
           put BROWSER_BRIDGE_URL "${BROWSER_BRIDGE_URL:-}"
           put BROWSER_BRIDGE_SECRET "${BROWSER_BRIDGE_SECRET:-}"
 
-      - name: Smoke test deployed API
+      - name: Smoke test deployed API and dashboard (read-only)
         if: steps.deploy.outputs.url != ''
         run: |
+          set -euo pipefail
           for attempt in 1 2 3 4 5; do
-            if curl -fsS "${{ steps.deploy.outputs.url }}/api/v1/health"; then
-              echo
-              echo "Health check passed."
+            if body="$(curl -fsS "${{ steps.deploy.outputs.url }}/api/v1/health")" && printf '%s' "$body" | jq -e '.status == "ok"' >/dev/null; then
+              printf '%s\n' "$body"
+              echo "API health check passed."
+              curl -fsS "${{ steps.deploy.outputs.url }}/" | grep -q "social-auto-publisher-core"
+              echo "Dashboard HTML smoke check passed."
               exit 0
             fi
             echo "Health check attempt ${attempt} failed; retrying in 5s..."
             sleep 5
           done
-          echo "::error::Deployed API health check failed."
+          echo "::error::Deployed API/dashboard read-only smoke test failed."
           exit 1

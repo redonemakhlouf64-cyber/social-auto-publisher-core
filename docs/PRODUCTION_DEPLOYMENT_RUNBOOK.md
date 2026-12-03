@@ -1,322 +1,172 @@
 # Production Deployment Runbook — social-auto-publisher-core
 
 **Repository:** `redonemakhlouf64-cyber/social-auto-publisher-core`
-**Branch:** `main` (post-merge)
-**Latest commit:** `d83b4d0`
+**Branch:** `main`
 **Date:** 2026-12-03
 
-This runbook covers **Phase C (Database Migration Plan)** and **Phase D (Worker Release Plan)**.
+This runbook covers **Phase C (Database Migration Plan — Gate 1)** and **Phase D (Worker Release Plan — Gate 2)**.
+Approval enforcement is documented in [`PRODUCTION_APPROVAL_GATES.md`](./PRODUCTION_APPROVAL_GATES.md) and [`UNIFIED_PRODUCTION_READINESS_REPORT.md`](./UNIFIED_PRODUCTION_READINESS_REPORT.md).
 
 ---
 
-## Phase C — Database Migration Plan
+## Pre-Deployment Checklist (Before Gate 1)
+
+- [ ] Approval PR merged to `main` and CI (`workflow-static`, `backend`, `browser-bridge`, `frontend`) is green on `main`.
+- [ ] Both GitHub Environments created and protected in **Settings → Environments**:
+  - `production-migrations` (required reviewer(s), `main`-only branch rule, recommended 5-minute wait timer)
+  - `production-worker` (required reviewer(s), `main`-only branch rule, recommended 5-minute wait timer)
+- [ ] GitHub Secrets verified present (names only): `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `SAP_API_KEY`, `ENCRYPTION_KEY`.
+- [ ] Production D1 database identity confirmed: `social-auto-publisher-core` (`26e76cd2-a075-4867-a66e-69aa0afcdd43`).
+- [ ] Baseline Worker rollback version recorded: `902ab618-e7f5-4b6c-96aa-c68cd8be546f` (`https://social-auto-publisher-core.makhloufmohssine43.workers.dev`).
+
+---
+
+## Phase C — Database Migration Plan (Gate 1)
 
 ### Migration Order
 
 ```text
-0001_initial.sql          ← Already applied remotely (baseline)
-0002_unified_publishing.sql  ← TO APPLY (additive)
-0003_rate_limits.sql         ← TO APPLY (additive)
+0001_initial.sql             <- Already applied remotely (baseline)
+0002_unified_publishing.sql  <- Pending (additive)
+0003_rate_limits.sql         <- Pending (additive)
 ```
 
-### Pre-Migration Checklist
-
-- [ ] CI green on `main` (`d83b4d0`)
-- [ ] Owner explicit approval for **Applying Migrations 0002 + 0003**
-- [ ] Cloudflare Dashboard → D1 → `social-auto-publisher-core` → verify current migration status
-- [ ] Backup strategy documented (see below)
-
-### Migration Commands
+### Gate 1 Execution (Requires Explicit Owner Approval on `production-migrations`)
 
 #### Option A: Via Deploy Workflow (Recommended)
-```bash
-# In GitHub Actions: Run "Deploy to Cloudflare" workflow
-# Inputs: skip_migrations = false (default), workers_only = false (default)
-# This runs:
-#   wrangler d1 migrations apply social-auto-publisher-core --remote --config ./wrangler.toml
-```
 
-#### Option B: Manual (if workflow unavailable)
-```bash
-# Prerequisites:
-# - wrangler installed (npm install -g wrangler)
-# - CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID env vars set
-# - wrangler.toml in repository root
+In GitHub Actions, run **Deploy to Cloudflare** (`workflow_dispatch`) on `main` with:
+- `skip_migrations`: `false` (required; `true` fails Gate 1 and blocks Gate 2)
+- `workers_only`: `false` (recommended)
 
-# Apply migrations
+Gate 1 (`migrate` job on environment `production-migrations`) executes:
+```bash
 wrangler d1 migrations apply social-auto-publisher-core --remote --config ./wrangler.toml
+wrangler d1 migrations list social-auto-publisher-core --remote --config ./wrangler.toml
+```
+Gate 1 **never** deploys the Worker and **never** writes runtime secrets.
 
-# Verify
+#### Option B: Manual CLI (Only if workflow unavailable & explicitly approved)
+
+```bash
+wrangler d1 migrations apply social-auto-publisher-core --remote --config ./wrangler.toml
 wrangler d1 migrations list social-auto-publisher-core --remote --config ./wrangler.toml
 ```
 
-**Expected output after apply:**
-```
+**Expected output from `wrangler d1 migrations list ... --remote`:**
+```text
 0001_initial.sql
 0002_unified_publishing.sql
 0003_rate_limits.sql
 ```
 
-### Migration Details
+### Migration Details & Repeated Application Safety
 
-#### 0002_unified_publishing.sql — Additive Only
+- **`0002_unified_publishing.sql` (additive):** adds nullable columns (`posts.platform_overrides`, `post_platform_targets.uncertain_at`, `post_platform_targets.idempotency_key`, `publish_jobs.idempotency_key`), `publish_logs.attempt` (`NOT NULL DEFAULT 0`), unique indexes (`idx_targets_idempotency`, `idx_jobs_idempotency`), and tables (`delivery_attempts`, `browser_profiles`, `browser_jobs`).
+- **`0003_rate_limits.sql` (additive):** creates `rate_limits` table (`bucket TEXT PRIMARY KEY`) and `idx_rate_limits_expires`.
+- **Repeated application safety:** `CREATE TABLE IF NOT EXISTS` and `CREATE INDEX IF NOT EXISTS` are idempotent. **`ALTER TABLE ... ADD COLUMN` is NOT idempotent in SQLite/D1** (re-running fails with `duplicate column name`). Safety relies on Wrangler's `d1_migrations` ledger; never re-run migration SQL manually against an already-migrated database.
 
-| Change | Type | Risk |
-|--------|------|------|
-| `ALTER TABLE posts ADD COLUMN platform_overrides TEXT` | Add column | ✅ Low — `NULL` default, app handles `NULL` |
-| `ALTER TABLE post_platform_targets ADD COLUMN uncertain_at TEXT` | Add column | ✅ Low — `NULL` default, app treats as "not uncertain" |
-| `ALTER TABLE post_platform_targets ADD COLUMN idempotency_key TEXT` | Add column | ✅ Low — `NULL` default, unique index handles duplicates |
-| `ALTER TABLE publish_jobs ADD COLUMN idempotency_key TEXT` | Add column | ✅ Low — `NULL` default, unique index handles duplicates |
-| `ALTER TABLE publish_logs ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0` | Add column | ✅ Low — default 0, existing rows get 0 |
-| `CREATE UNIQUE INDEX idx_targets_idempotency` | Add index | ✅ Low — `IF NOT EXISTS` |
-| `CREATE UNIQUE INDEX idx_jobs_idempotency` | Add index | ✅ Low — `IF NOT EXISTS` |
-| `CREATE TABLE delivery_attempts` | New table | ✅ Low — `IF NOT EXISTS`, no FK to existing data |
-| `CREATE TABLE browser_profiles` | New table | ✅ Low — `IF NOT EXISTS` |
-| `CREATE TABLE browser_jobs` | New table | ✅ Low — `IF NOT EXISTS` |
-
-**Rollback:** `DROP TABLE delivery_attempts, browser_profiles, browser_jobs; ALTER TABLE posts DROP COLUMN platform_overrides; ...` — but **forward-fix preferred** (see Rollback Runbook).
-
-#### 0003_rate_limits.sql — Additive Only
-
-| Change | Type | Risk |
-|--------|------|------|
-| `CREATE TABLE rate_limits` | New table | ✅ Low — `IF NOT EXISTS`, no FK dependencies |
-| `CREATE INDEX idx_rate_limits_expires` | Add index | ✅ Low — `IF NOT EXISTS` |
-
-**Rollback:** `DROP TABLE rate_limits;` — no data loss (in-memory fallback handles outage).
-
-### Repeated Application Safety
-
-- All `CREATE TABLE` use `IF NOT EXISTS`
-- All `ALTER TABLE ... ADD COLUMN` are idempotent on SQLite/D1 (no error if column exists)
-- All `CREATE INDEX` use `IF NOT EXISTS`
-- Wrangler tracks applied migrations in `d1_migrations` table — only pending migrations run.
-
-### Fresh Local Database Test
-
-```bash
-# Create test DB
-wrangler d1 create social-auto-publisher-core-test --config ./wrangler.toml
-# Update wrangler.toml database_id temporarily, or use --local
-
-# Apply all migrations
-wrangler d1 migrations apply social-auto-publisher-core-test --local --config ./wrangler.toml
-
-# Verify schema
-wrangler d1 execute social-auto-publisher-core-test --local --command="SELECT name FROM sqlite_master WHERE type='table' ORDER BY name" --config ./wrangler.toml
-```
-
-Expected tables:
-```
-audit_logs
-api_keys
-browser_jobs
-browser_profiles
-delivery_attempts
-media
-posts
-post_platform_targets
-publish_jobs
-publish_logs
-rate_limits
-settings
-social_accounts
-users
-```
-
-### Staging Database Test (if available)
-
-If a staging D1 database exists:
-```bash
-wrangler d1 migrations apply social-auto-publisher-core-staging --remote --config ./wrangler.toml
-wrangler d1 migrations list social-auto-publisher-core-staging --remote --config ./wrangler.toml
-```
-
-### Application Compatibility
+### Compatibility Matrix
 
 | Schema Version | Worker Version | Compatible? |
 |----------------|----------------|-------------|
-| 0001 only (pre-migration) | Old Worker (no new cols) | ✅ Yes |
-| 0001+0002+0003 | Old Worker (no new cols) | ✅ Yes — new cols are `NULL`, app handles gracefully |
-| 0001 only | New Worker (writes new cols) | ⚠️ No — Worker expects columns to exist |
-| 0001+0002+0003 | New Worker | ✅ Yes — **Target state** |
-
-**Rule:** Apply migrations **before** deploying new Worker. The deploy workflow does this automatically.
+| `0001` only | Old Worker (`902ab618...`) | ✅ Yes |
+| `0001 + 0002 + 0003` | Old Worker (`902ab618...`) | ✅ Yes (new columns/tables ignored or nullable) |
+| `0001` only | New Worker (`main`) | ❌ No (new Worker writes/queries new schema) |
+| `0001 + 0002 + 0003` | New Worker (`main`) | ✅ Yes — Target state |
 
 ### Backup & Restore Procedure
 
-**D1 has no user-initiated snapshots.** Backup strategy:
+> **Validation status: NOT TESTED.** The Wrangler D1 `.dump` / restore procedure below is documented for reference but has **not** been executed end-to-end in an isolated staging database. Do not treat it as a verified recovery path until proven in staging (see [`FINAL_OPERATIONAL_VALIDATION.md`](./FINAL_OPERATIONAL_VALIDATION.md) §2).
 
-1. **Schema backup** (always available): Migration files in `backend/migrations/`
-2. **Data export** (before migration):
+1. **Schema backup:** `backend/migrations/0001_initial.sql`, `0002_unified_publishing.sql`, `0003_rate_limits.sql`.
+2. **Data export (staging-unverified):**
    ```bash
-   # Export all tables to SQL
    wrangler d1 execute social-auto-publisher-core --remote --command=".dump" > backup-$(date +%Y%m%d).sql
    ```
-3. **Restore to fresh DB:**
+3. **Restore to fresh DB (must be validated in staging before relying on it):**
    ```bash
    wrangler d1 create social-auto-publisher-core-restore --remote
    wrangler d1 execute social-auto-publisher-core-restore --remote --file=backup-YYYYMMDD.sql
-   wrangler d1 migrations apply social-auto-publisher-core-restore --remote
+   wrangler d1 migrations apply social-auto-publisher-core-restore --remote --config ./wrangler.toml
    ```
 
 ---
 
-## Phase D — Worker Release Plan
+## Phase D — Worker Release Plan (Gate 2)
 
-### Build Verification
+### Local Build & Verification Commands
 
 ```bash
-cd /data/data/com.termux/files/home/social-auto-publisher-core-inspect
-
-# Backend
+npm run test:workflows
 cd backend && npm run typecheck && npm run lint && npm test
-
-# Frontend
 cd ../frontend && npm run typecheck && npm run lint && npm test && npm run build
-
-# Browser Bridge
 cd ../browser-bridge && npm test
 ```
 
-All must pass (verified: 112 backend, 11 frontend, 6 bridge tests pass).
+### Gate 2 Execution (Requires Separate Explicit Owner Approval on `production-worker`)
 
-### Release Artifacts
+Once Gate 1 succeeds, GitHub pauses `deploy` at environment `production-worker`. After fresh owner approval, Gate 2 executes:
 
-| Artifact | Location | Built By |
-|----------|----------|----------|
-| Worker JS | `backend/src/index.ts` → Wrangler bundles | `wrangler deploy` |
-| Frontend assets | `frontend/dist/` | `npm run build` (Vite) |
-| Browser Bridge | `browser-bridge/` (Docker) | `docker build` (separate deploy) |
+1. Preflight check for `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `SAP_API_KEY`, `ENCRYPTION_KEY`, plus read-only Cloudflare checks.
+2. Independent read-only migration verification (`wrangler d1 migrations list social-auto-publisher-core --remote --config ./wrangler.toml`) requiring `0001_initial`, `0002_unified_publishing`, and `0003_rate_limits`.
+3. Backend verification (`typecheck`, `lint`, `test`) and frontend build (`typecheck`, `lint`, `test`, `build`).
+4. Worker deployment:
+   ```bash
+   wrangler deploy --config ./wrangler.toml --minify
+   ```
+5. Secure secret synchronization (never printed, never rotating `ENCRYPTION_KEY`):
+   ```bash
+   printf '%s' "$value" | wrangler secret put "$name" --config ./wrangler.toml >/dev/null
+   ```
+   Syncs required `SAP_API_KEY`, `ENCRYPTION_KEY`, `APP_URL` (falls back to `DEPLOY_URL`), plus any configured optional OAuth / AI / Browser Bridge secrets.
+6. Automated read-only smoke test:
+   - `GET <DEPLOY_URL>/api/v1/health` (5 retries, expects HTTP 200 and `.status == "ok"`)
+   - `GET <DEPLOY_URL>/` (expects HTTP 200 and `social-auto-publisher-core` in dashboard HTML)
 
-### Deployment Methods
+> Note: `wrangler` (`workerd`) does not execute on Android arm64 (Termux), so remote deployments and Wrangler CLI commands must run via GitHub Actions Linux runners or a supported Linux/macOS/Windows host.
 
-#### Method 1: GitHub Actions Deploy Workflow (Standard)
+### Gradual Deployment & Version Tracking
 
-```yaml
-# Trigger: workflow_dispatch
-# Environment: production (requires approval)
-# Inputs:
-#   skip_migrations: false
-#   workers_only: false
-```
+Cloudflare Workers deployments replace the active version atomically (no percentage canary configured). Record the new Version ID from the Gate 2 `Deploy Worker` output alongside the pre-deploy rollback reference (`902ab618-e7f5-4b6c-96aa-c68cd8be546f`).
 
-**Steps executed by workflow:**
-1. Verify `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` secrets
-2. Preflight token scopes (D1, R2, Queues, Workers Scripts)
-3. Install Wrangler
-4. Verify backend (typecheck, lint, test)
-5. Build frontend (install, typecheck, lint, test, build)
-6. **Apply D1 migrations** (0002, 0003)
-7. Deploy Worker: `wrangler deploy --config ./wrangler.toml --minify`
-8. Sync Worker secrets from GitHub Secrets
-9. Smoke test `/api/v1/health` (5 retries)
+---
 
-**To run:**
-```bash
-# In GitHub UI: Actions → Deploy to Cloudflare → Run workflow
-# Or via gh CLI:
-gh workflow run "Deploy to Cloudflare" --ref main
-```
+## Post-Deployment Read-Only Verification & Monitoring
 
-#### Method 2: Manual Wrangler Deploy (Emergency / Hotfix)
+After Gate 2 completes (without connecting OAuth accounts or publishing content):
 
 ```bash
-# Prerequisites
-export CLOUDFLARE_API_TOKEN="..."
-export CLOUDFLARE_ACCOUNT_ID="..."
+BASE="https://social-auto-publisher-core.makhloufmohssine43.workers.dev"
 
-# 1. Apply migrations (if not already)
-wrangler d1 migrations apply social-auto-publisher-core --remote --config ./wrangler.toml
+# 1. Health endpoint (unauthenticated, read-only)
+curl -fsS "$BASE/api/v1/health" | jq -e '.status == "ok"'
 
-# 2. Build frontend
-cd frontend && npm install && npm run build
-
-# 3. Deploy Worker
-cd ..
-wrangler deploy --config ./wrangler.toml --minify
-
-# 4. Sync secrets (run for each secret)
-wrangler secret put SAP_API_KEY --config ./wrangler.toml
-wrangler secret put ENCRYPTION_KEY --config ./wrangler.toml
-wrangler secret put APP_URL --config ./wrangler.toml
-# ... platform secrets, AI secrets, bridge secrets
-
-# 5. Smoke test
-curl -fsS https://<worker-url>/api/v1/health
-```
-
-### Gradual Deployment
-
-**Cloudflare Workers does not support native gradual rollout (canary/percentage).** Options:
-
-| Approach | Description |
-|----------|-------------|
-| **Full deploy + quick rollback** | Deploy new version; if issues, `wrangler rollback` (instant). |
-| **Separate hostname** | Deploy to `staging.<domain>.workers.dev` first, test, then promote. |
-| **Feature flags** | Use `FLAGSHIP` binding or KV-based flags to gate new behavior. |
-
-**Current setup:** Full deploy with instant rollback capability. No percentage-based canary configured.
-
-### Version Tracking
-
-**Every deploy creates a new Worker version.**
-
-```bash
-# List versions
-wrangler versions list --config ./wrangler.toml
-
-# Current version
-wrangler versions list --config ./wrangler.toml | head -5
-```
-
-**Record:**
-- **Old version ID:** (from before deploy)
-- **New version ID:** (from deploy output / `wrangler versions list`)
-
-### Smoke Tests (Post-Deploy)
-
-```bash
-BASE="https://<worker-url>"
-
-# 1. Health
-curl -fsS "$BASE/api/v1/health" | jq '.status == "ok"'
-
-# 2. Auth (requires SAP_API_KEY)
-curl -fsS -H "Authorization: Bearer $SAP_API_KEY" "$BASE/api/v1/accounts" | jq '.integrations'
-
-# 3. D1 connectivity (via accounts list)
-curl -fsS -H "Authorization: Bearer $SAP_API_KEY" "$BASE/api/v1/accounts" | jq 'length >= 0'
-
-# 4. R2 media list (empty is OK)
-curl -fsS -H "Authorization: Bearer $SAP_API_KEY" "$BASE/api/v1/media" | jq '.media | length >= 0'
-
-# 5. Queue status
-curl -fsS -H "Authorization: Bearer $SAP_API_KEY" "$BASE/api/v1/queue" | jq '.queue'
-
-# 6. Rate limit headers
-curl -fsS -H "Authorization: Bearer $SAP_API_KEY" "$BASE/api/v1/health" -I | grep -i "x-ratelimit"
-
-# 7. Dashboard loads
+# 2. Dashboard shell loads (read-only)
 curl -fsS "$BASE/" | grep -q "social-auto-publisher-core"
+
+# 3. Unauthenticated protection check (expects HTTP 401)
+test "$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/api/v1/accounts")" = "401"
+
+# 4. Authenticated read-only checks (requires $SAP_API_KEY; records only rate-limit counter)
+curl -fsS -H "Authorization: Bearer $SAP_API_KEY" "$BASE/api/v1/accounts" | jq -e '.accounts | length >= 0'
+curl -fsS -H "Authorization: Bearer $SAP_API_KEY" "$BASE/api/v1/integrations" | jq -e '.integrations | length == 3'
+curl -fsS -H "Authorization: Bearer $SAP_API_KEY" "$BASE/api/v1/media" | jq -e '.media | length >= 0'
+curl -fsS -H "Authorization: Bearer $SAP_API_KEY" "$BASE/api/v1/queue" | jq -e '.queue | length >= 0'
+curl -fsS -H "Authorization: Bearer $SAP_API_KEY" "$BASE/api/v1/queue/dlq" | jq -e '.deadLetter | length >= 0'
+curl -fsS -H "Authorization: Bearer $SAP_API_KEY" "$BASE/api/v1/analytics" | jq -e '.totals | length >= 0'
+
+# 5. Rate-limit headers present on authenticated API responses
+curl -fsS -D - -o /dev/null -H "Authorization: Bearer $SAP_API_KEY" "$BASE/api/v1/accounts" | grep -qi "x-ratelimit-limit"
+
+# 6. Cloudflare resource read checks (from Linux/CI host)
+wrangler d1 migrations list social-auto-publisher-core --remote --config ./wrangler.toml
+wrangler queues info social-publish-queue --config ./wrangler.toml
+wrangler r2 bucket list --config ./wrangler.toml
 ```
 
-All must pass before proceeding.
+### Operational Monitoring
 
----
-
-## Approval Gates (MANDATORY)
-
-| Gate | Command / Action | Owner Approval Required |
-|------|------------------|-------------------------|
-| **1. Apply Migrations 0002+0003** | `wrangler d1 migrations apply ... --remote` | ✅ YES |
-| **2. Deploy Worker** | Run Deploy workflow or `wrangler deploy` | ✅ YES |
-| **3. Change Secrets/Bindings** | Dashboard or `wrangler secret put` | ✅ YES |
-| **4. Connect OAuth Accounts** | Dashboard → Integrations → Connect | ✅ Owner Action |
-| **5. Publish Real Content** | Dashboard Composer → Publish | ✅ YES |
-
-**Approval for one gate does not authorize others.**
-
----
-
-## Next: Phase E — Security and Credential Preflight
+- Tail live Worker logs: `wrangler tail --config ./wrangler.toml`
+- Watch Cloudflare Workers Observability (`[observability] enabled = true` in `wrangler.toml`) for 5xx errors, cron execution (`*/5 * * * *`), queue consumer failures, and DLQ growth (`GET /api/v1/queue/dlq`).
+- **Do not** connect OAuth accounts (Gate 4) or publish real content (Gate 5) without separate explicit owner approval.

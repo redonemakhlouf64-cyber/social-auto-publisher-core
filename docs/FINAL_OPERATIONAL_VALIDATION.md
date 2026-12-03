@@ -1,10 +1,11 @@
 # Final Operational Validation — Production Rollout
 
 **Repository:** `redonemakhlouf64-cyber/social-auto-publisher-core`
-**Branch:** `main` (commit `8a858e5`)
+**Baseline `main` Commit Reviewed:** `7d9fe5e`
+**Working Branch:** `unified/production-approval-and-readiness`
 **Date:** 2026-12-03
 
-This is a **read-only operational validation** of the production deployment plan. No production actions were taken.
+This is a **read-only operational validation**. No GitHub Actions deployment workflow was triggered, no Worker was deployed, no remote D1 migration was applied, no Cloudflare resource or secret was changed, no OAuth account was connected, and no content was published.
 
 ---
 
@@ -12,307 +13,100 @@ This is a **read-only operational validation** of the production deployment plan
 
 | Check | Status | Evidence |
 |-------|--------|----------|
-| D1 Backup/Restore Test | **PASS** | Local test applied migrations 0001→0002→0003, verified schema, tested idempotency, FK constraints |
-| Migration Safety (0002/0003) | **PASS** | Purely additive; no destructive SQL; `IF NOT EXISTS` on tables/indexes |
-| Migration Ordering | **PASS** | 0001 → 0002 → 0003; Wrangler `d1_migrations` tracks applied |
-| Migration Idempotency | **PASS** (partial) | `CREATE TABLE/INDEX IF NOT EXISTS` idempotent; `ALTER TABLE ADD COLUMN` not (expected, Wrangler tracks) |
-| GitHub Actions Deploy Workflow | **PASS** | Manual `workflow_dispatch`; `environment: production`; `skip_migrations=false` default; migration before deploy |
-| Environment Protection | **NOT TESTED** | Requires GitHub UI verification (cannot verify via API) |
-| Migration → Deploy Ordering | **PASS** | Workflow: verify → build → **migrate** → deploy → secrets → smoke test |
-| Secret Handling | **PASS** | `ENCRYPTION_KEY` never echoed (`>/dev/null`); required secrets fail if missing; optional only if provided |
-| Smoke Tests | **PASS** | Read-only `/api/v1/health` GET; no mutation; no publishing |
-| Gate 1 Prerequisites | **IDENTIFIED** | CI green, Owner approval, GitHub Secrets configured, Wrangler token scoped |
-| Gate 2 Prerequisites | **IDENTIFIED** | Gate 1 complete, Owner approval, Secrets verified |
+| Migration + schema validation (local, isolated `node:sqlite`) | **PASS** | `0001` → `0002` → `0003` applied to a throwaway SQLite file outside the repo; 14 tables, all new columns/indexes, and FK cascade verified |
+| `CREATE TABLE/INDEX IF NOT EXISTS` idempotency | **PASS** | Re-executed `IF NOT EXISTS` statements with no error |
+| `ALTER TABLE ADD COLUMN` idempotency | **FAIL (expected)** | SQLite rejects duplicate column adds; Wrangler's `d1_migrations` prevents re-runs |
+| Full `.dump` → restore cycle | **NOT TESTED** | Local `wrangler` binary cannot run on Android arm64 and no isolated remote staging D1 DB is authorized; remote `.dump` touches production and is forbidden |
+| Migration safety (`0002` / `0003`) | **PASS** | Additive only; no `DROP`, `DELETE`, or destructive `UPDATE` |
+| Migration ordering | **PASS** | `0001_initial.sql` → `0002_unified_publishing.sql` → `0003_rate_limits.sql` |
+| Deploy workflow static validation | **PASS** | `node tests/workflow-static.mjs` → 27 passed, 0 failed |
+| Gate 1 / Gate 2 separation | **PASS (static)** | Two jobs (`migrate`, `deploy`), two distinct environments (`production-migrations`, `production-worker`), `needs: [migrate]`, `success() && !inputs.skip_migrations` |
+| Migration job cannot deploy Worker | **PASS (static)** | No `wrangler deploy` or `wrangler secret put` in `migrate` |
+| Worker job cannot run without migrations | **PASS (static)** | `needs: [migrate]`, `if: ${{ success() && !inputs.skip_migrations }}`, Gate 1 rejects `skip_migrations=true`, Gate 2 re-runs `d1 migrations list --remote` |
+| GitHub Secrets names present | **PASS (read-only API)** | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `ENCRYPTION_KEY`, `SAP_API_KEY` confirmed present (values never read) |
+| GitHub Environment protection rules | **FAIL / NOT CONFIGURED** | GitHub API shows only legacy `production` (`protection_rules: []`); `production-migrations` and `production-worker` do not exist yet |
+| Cloudflare write permissions proven | **PARTIAL / UNPROVEN FOR D1** | Workflow preflight `GET` checks prove **read access only**. Run `46855087933` (`2026-12-02`) proved Worker/R2 probes; D1 `migrations apply` write permission is unproven until Gate 1 runs |
+| Secret handling (no exposure / no rotation) | **PASS (static)** | Required secrets checked before deploy; values piped via `printf '%s' ... >/dev/null`; no echo/cat; no `ENCRYPTION_KEY` rotation |
+| Smoke test is read-only | **PASS** | Workflow smoke test checks `GET /api/v1/health` and `GET /` only |
 
 ---
 
-## 1. D1 Backup/Restore Validation (Local Test)
+## 1. Migration and Schema Validation (Isolated Local Test)
 
-**Environment:** Node.js v22.23.5 with `node:sqlite` (SQLite 3.45+)
+**Environment:** Termux, Node.js `v22`, built-in `node:sqlite`, throwaway SQLite file outside the repository.
 
-**Commands Executed:**
+- `0001_initial.sql` → `0002_unified_publishing.sql` → `0003_rate_limits.sql` applied cleanly in order.
+- Verified 14 tables created: `api_keys`, `audit_logs`, `browser_jobs`, `browser_profiles`, `delivery_attempts`, `media`, `post_platform_targets`, `posts`, `publish_jobs`, `publish_logs`, `rate_limits`, `settings`, `social_accounts`, `users`.
+- Verified new columns: `posts.platform_overrides`, `post_platform_targets.uncertain_at`, `post_platform_targets.idempotency_key`, `publish_jobs.idempotency_key`, `publish_logs.attempt`.
+- Verified indexes including `idx_targets_idempotency`, `idx_jobs_idempotency`, `idx_delivery_attempts_target`, `idx_delivery_attempts_post`, `idx_browser_profiles_user`, `idx_browser_jobs_user`, `idx_browser_jobs_profile`, `idx_rate_limits_expires`.
+- Verified `CREATE TABLE IF NOT EXISTS` and `CREATE INDEX IF NOT EXISTS` re-execute cleanly; verified `ALTER TABLE ... ADD COLUMN` fails with duplicate column error if manually re-executed (expected SQLite behavior; prevented by Wrangler's `d1_migrations` ledger).
+
+---
+
+## 2. Full `.dump` / Restore Cycle — **NOT TESTED**
+
+An earlier draft on `main` (`8a858e5`) inaccurately labeled schema validation as "D1 Backup/Restore Test: PASS". That test validated **migration schema application only**, not a `.dump` export and restore round trip.
+
+An isolated `.dump` / restore cycle was **not executed** in this validation because:
+1. `wrangler` (`workerd`) cannot run in this Android arm64 Termux environment (`/usr/bin/env: bad interpreter` / unsupported `workerd` platform).
+2. `wrangler d1 execute social-auto-publisher-core --remote --command=".dump"` targets production D1 and is explicitly forbidden without owner approval.
+3. No isolated staging D1 database is provisioned for an automated restore test.
+
+**Required staging proof before relying on D1 `.dump` recovery:**
 ```bash
-# Applied migrations in order
-node -e "
-const db = new DatabaseSync('test.db');
-db.exec(readFileSync('backend/migrations/0001_initial.sql'));
-db.exec(readFileSync('backend/migrations/0002_unified_publishing.sql'));
-db.exec(readFileSync('backend/migrations/0003_rate_limits.sql'));
-"
+# 1. Provision isolated staging + restore D1 databases
+wrangler d1 create sap-restore-test-staging
+wrangler d1 create sap-restore-test-target
 
-# Verified schema
-node -e "
-const db = new DatabaseSync('test.db');
-db.prepare(\"PRAGMA table_info(posts)\").all().map(c=>c.name).includes('platform_overrides') // PASS
-db.prepare(\"PRAGMA table_info(post_platform_targets)\").all().map(c=>c.name).includes('uncertain_at') // PASS
-db.prepare(\"PRAGMA table_info(rate_limits)\").all().map(c=>c.name).includes('bucket') // PASS
-"
+# 2. Apply migrations 0001-0003 and seed fixture rows into staging
+wrangler d1 migrations apply sap-restore-test-staging --remote --config ./wrangler.toml
 
-# Tested idempotency (CREATE TABLE/INDEX IF NOT EXISTS)
-node -e "
-const db = new DatabaseSync('test.db');
-db.exec('CREATE TABLE IF NOT EXISTS t (id TEXT PRIMARY KEY)');
-db.exec('CREATE TABLE IF NOT EXISTS t (id TEXT PRIMARY KEY)'); // PASS
-db.exec('CREATE INDEX IF NOT EXISTS idx ON t(id)');
-db.exec('CREATE INDEX IF NOT EXISTS idx ON t(id)'); // PASS
-"
+# 3. Export via Wrangler D1 dump and restore into second isolated DB
+wrangler d1 execute sap-restore-test-staging --remote --command=".dump" > dump.sql
+wrangler d1 execute sap-restore-test-target --remote --file=dump.sql
 
-# Tested FK constraints
-node -e "
-const db = new DatabaseSync('test.db');
-db.exec('INSERT INTO posts ...');
-db.exec('INSERT INTO post_platform_targets ...');
-db.exec('INSERT INTO delivery_attempts ...'); // PASS (valid FK)
-db.exec('INSERT INTO delivery_attempts ... invalid target'); // FAIL (FK rejects) // PASS
-db.exec('DELETE FROM post_platform_targets WHERE id=...');
-db.prepare('SELECT COUNT(*) FROM delivery_attempts WHERE target_id=...').get().c === 0 // PASS (CASCADE)
-"
+# 4. Compare table list, row counts, and key values between staging and target
 ```
-
-**Results:**
-| Check | Result |
-|-------|--------|
-| Migrations 0001→0002→0003 apply | ✅ PASS |
-| All 14 tables created | ✅ PASS |
-| 0002 columns (`platform_overrides`, `uncertain_at`, `idempotency_key`, `attempt`) | ✅ PASS |
-| 0002 indexes (7 unique/regular) | ✅ PASS |
-| 0003 `rate_limits` table + PK + index | ✅ PASS |
-| `CREATE TABLE/INDEX IF NOT EXISTS` idempotent | ✅ PASS |
-| `ALTER TABLE ADD COLUMN` NOT idempotent | ✅ EXPECTED (Wrangler tracks) |
-| FK constraints on `delivery_attempts` | ✅ PASS (FK + CASCADE) |
-
-**Note:** The `.dump`/`.restore` CLI commands are `sqlite3` shell commands, not SQL. The documented backup procedure uses `wrangler d1 execute --command=".dump"` which works via Wrangler CLI. Local test validated schema integrity programmatically.
+Until step 4 passes with recorded evidence, D1 backup/restore remains **NOT TESTED**.
 
 ---
 
-## 2. Migration Safety Assessment
+## 3. Two-Gate Deployment Workflow Verification
 
-### 0002_unified_publishing.sql
+**Static evidence:** `node tests/workflow-static.mjs` → **27 passed, 0 failed**. Parsed cleanly as YAML via `js-yaml`: `jobs: ['migrate', 'deploy']`, environments `production-migrations` / `production-worker`, `deploy.needs: ['migrate']`, `deploy.if: ${{ success() && !inputs.skip_migrations }}`.
 
-| Statement | Type | Destructive? | Idempotent? |
-|-----------|------|--------------|-------------|
-| `ALTER TABLE posts ADD COLUMN platform_overrides TEXT` | Add column | ❌ No | ❌ No (SQLite) |
-| `ALTER TABLE post_platform_targets ADD COLUMN uncertain_at TEXT` | Add column | ❌ No | ❌ No |
-| `ALTER TABLE post_platform_targets ADD COLUMN idempotency_key TEXT` | Add column | ❌ No | ❌ No |
-| `ALTER TABLE publish_jobs ADD COLUMN idempotency_key TEXT` | Add column | ❌ No | ❌ No |
-| `ALTER TABLE publish_logs ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0` | Add column | ❌ No | ❌ No |
-| `CREATE UNIQUE INDEX IF NOT EXISTS idx_targets_idempotency` | Add index | ❌ No | ✅ Yes (`IF NOT EXISTS`) |
-| `CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_idempotency` | Add index | ❌ No | ✅ Yes |
-| `CREATE TABLE IF NOT EXISTS delivery_attempts` | New table | ❌ No | ✅ Yes |
-| `CREATE TABLE IF NOT EXISTS browser_profiles` | New table | ❌ No | ✅ Yes |
-| `CREATE TABLE IF NOT EXISTS browser_jobs` | New table | ❌ No | ✅ Yes |
-
-**Locking Risk:** `ALTER TABLE ADD COLUMN` on SQLite/D1 is metadata-only, near-instant, no table rewrite.
-
-**Wrangler Protection:** `d1_migrations` table prevents re-running applied migrations.
-
-### 0003_rate_limits.sql
-
-| Statement | Type | Destructive? | Idempotent? |
-|-----------|------|--------------|-------------|
-| `CREATE TABLE IF NOT EXISTS rate_limits` | New table | ❌ No | ✅ Yes |
-| `CREATE INDEX IF NOT EXISTS idx_rate_limits_expires` | Add index | ❌ No | ✅ Yes |
-
-**No dependencies** on existing tables. Purely additive.
+| Property | Status | Evidence |
+|----------|--------|----------|
+| Manual trigger only | PASS | `on: workflow_dispatch`; no `push` or `pull_request` |
+| Concurrency protection | PASS | `group: deploy-production`, `cancel-in-progress: false` |
+| Read-only `GITHUB_TOKEN` | PASS | `permissions: contents: read` |
+| Gate 1 environment | PASS | `migrate.environment: production-migrations` |
+| Gate 2 environment | PASS | `deploy.environment: production-worker` |
+| Fresh approval for Gate 2 | PASS (workflow structure) | Separate job + separate protected environment |
+| Gate 2 depends on Gate 1 | PASS | `needs: [migrate]` + `if: ${{ success() && !inputs.skip_migrations }}` |
+| `skip_migrations=true` blocked | PASS | Gate 1 fails immediately with `exit 1`; Gate 2 condition is false |
+| Gate 1 cannot deploy Worker or sync secrets | PASS | Neither `wrangler deploy` nor `wrangler secret put` appears in `migrate` |
+| Gate 2 cannot apply migrations | PASS | No `d1 migrations apply` in `deploy`; re-checks `d1 migrations list --remote` |
+| Smoke test read-only | PASS | Checks `GET /api/v1/health` and `GET /` only |
 
 ---
 
-## 3. GitHub Actions Deployment Workflow Verification
+## 4. GitHub Environments & Secrets (Read-Only API Inspection)
 
-### Workflow: `.github/workflows/deploy.yml`
-
-| Check | Verified | Evidence |
-|-------|----------|----------|
-| Trigger | ✅ `workflow_dispatch` only | `on: workflow_dispatch:` |
-| Manual approval gate | ✅ `environment: production` | Requires GitHub Environment approval |
-| Concurrency control | ✅ `group: deploy-production, cancel-in-progress: false` | Prevents concurrent deploys |
-| `skip_migrations` default | ✅ `default: false` | Migrations run unless explicitly skipped |
-| `workers_only` default | ✅ `default: false` | Full deploy by default |
-| Migration before deploy | ✅ Step order | `Apply D1 migrations` → `Deploy Worker` |
-| Preflight token scopes | ✅ Checks D1, R2, Queues, Workers | `check()` function with API calls |
-| Required secrets check | ✅ Fails if `SAP_API_KEY`/`ENCRYPTION_KEY` missing | `if [ -z "${SAP_API_KEY:-}" ]` |
-| Secret sync security | ✅ `printf '%s' | wrangler secret put >/dev/null` | Never echoed to logs |
-| Required secrets only | ✅ `SAP_API_KEY`, `ENCRYPTION_KEY` required | Exit 1 if missing |
-| Optional secrets | ✅ Only written if provided | `if [ -n "$value" ]` |
-| `ENCRYPTION_KEY` rotation | ❌ No rotation logic | Secret only written, never changed |
-| Smoke test | ✅ Read-only `GET /api/v1/health` | `curl -fsS .../api/v1/health` |
-| No auto-deploy on push | ✅ CI only runs tests | CI: `push`/`pull_request`; Deploy: `workflow_dispatch` |
-
-### Environment Protection (GitHub UI - Cannot Verify via API)
-
-**Required manual verification in GitHub UI:**
-- Repository → Settings → Environments → `production` → Protection rules
-- Required reviewers: At least 1 (owner)
-- Wait timer: Recommended (e.g., 5 min)
-- Deployment branches: Restricted to `main`
-
-**Status: NOT TESTED** — Requires manual GitHub UI inspection.
+- **Secrets present (names only):** `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `ENCRYPTION_KEY`, `SAP_API_KEY`.
+- **Environments present on GitHub:** Only `production` (`protection_rules: []`, `deployment_branch_policy: null`).
+- **Missing Environments:** `production-migrations` and `production-worker` **do not exist yet** on GitHub and must be created with required reviewers and `main`-only branch rules before Gate 1 or Gate 2 can enforce approvals.
 
 ---
 
-## 4. Migration → Worker Deployment Ordering
+## 5. Cloudflare Token Permissions (Read vs Write)
 
-### Workflow Step Order (Verified)
-
-```
-1. Preflight — verify deployment credentials (token scopes)
-2. Install Wrangler
-3. Install backend dependencies
-4. Verify backend (typecheck, lint, test)
-5. Build dashboard assets (typecheck, lint, test, build)
-6. Apply D1 migrations (remote)  ← MIGRATIONS FIRST
-   if: ${{ inputs.skip_migrations != true }}
-7. Deploy Worker  ← DEPLOY SECOND
-8. Sync Worker runtime secrets
-9. Smoke test deployed API
-```
-
-**Verification:** ✅ Correct ordering. Migrations applied before Worker deploy ensures new columns exist before Worker code expects them.
-
-### Compatibility Matrix
-
-| Schema | Worker | Compatible? |
-|--------|--------|-------------|
-| 0001 only | Old | ✅ |
-| 0001+0002+0003 | Old | ✅ (new cols = NULL) |
-| 0001 only | New | ❌ (expects new cols) |
-| 0001+0002+0003 | New | ✅ Target |
-
-**Rule enforced by workflow:** Migrations → Deploy.
+- `deploy.yml` preflight executes `GET` requests (`/d1/database?per_page=1`, `/r2/buckets`, `/queues?per_page=1`, `/workers/scripts`). Those prove **read/list access only**.
+- Historical `Cloudflare Diagnostics` run `46855087933` (`2026-12-02T09:50:40Z`) verified temporary Worker upload/delete (`probe_worker=true`) and R2 write/read/delete (`probe_r2=true`).
+- D1 migration write permission (`wrangler d1 migrations apply`) has not applied `0002`/`0003` yet (previous deploy `46862635896` logged `No migrations to apply!`) and will be proven when Gate 1 executes.
 
 ---
 
-## 5. Secret and Binding Safety
+## 6. Conclusion
 
-### Secrets in Deploy Workflow
-
-| Secret | Required | Handling |
-|--------|----------|----------|
-| `SAP_API_KEY` | ✅ Yes | `printf '%s' | wrangler secret put >/dev/null` |
-| `ENCRYPTION_KEY` | ✅ Yes | Same; never echoed, never rotated |
-| `APP_URL` | ✅ Yes | From `APP_URL_SECRET` or deploy URL |
-| Platform OAuth (6) | Conditional | `if [ -n "$value" ]` |
-| AI Providers (3) | Conditional | Same |
-| Browser Bridge (3) | Conditional | Same |
-| AI Defaults (2) | Optional | Same |
-
-**Key Safety Properties:**
-- ✅ No `echo` or `cat` of secret values
-- ✅ `>/dev/null` suppresses `wrangler secret put` output
-- ✅ Required secrets cause workflow failure if missing
-- ✅ Optional secrets only written if provided in GitHub Secrets
-- ✅ `ENCRYPTION_KEY` never rotated — only written from GitHub Secret
-- ❌ No automatic rotation (by design)
-
-### Bindings (wrangler.toml)
-
-| Binding | Resource | Verified |
-|---------|----------|----------|
-| `DB` | D1 `social-auto-publisher-core` (ID: `26e76cd2...`) | ✅ |
-| `MEDIA` | R2 `social-auto-publisher-core-media` | ✅ |
-| `PUBLISH_QUEUE` (producer) | Queue `social-publish-queue` | ✅ |
-| `PUBLISH_QUEUE` (consumer) | Queue `social-publish-queue` (batch=10, timeout=5s, retries=5) | ✅ |
-| `ASSETS` | `./frontend/dist` | ✅ |
-
----
-
-## 6. Smoke Test Safety
-
-### Deploy Workflow Smoke Test
-
-```bash
-for attempt in 1..5; do
-  curl -fsS "${url}/api/v1/health"
-done
-```
-
-| Property | Verified |
-|----------|----------|
-| Endpoint | `/api/v1/health` |
-| Method | GET |
-| Auth | None required |
-| Mutation | ❌ None |
-| Social publishing | ❌ None |
-| User data access | ❌ None |
-| Side effects | ❌ None |
-
-### Extended Smoke Tests (Documented in Runbooks)
-
-All read-only:
-- `GET /api/v1/health`
-- `GET /api/v1/accounts` (auth)
-- `GET /api/v1/analytics` (auth)
-- `GET /api/v1/media` (auth)
-- `GET /api/v1/queue` (auth)
-- `GET /api/v1/queue/dlq` (auth)
-- Rate limit headers (`HEAD/GET`)
-- Reconciliation endpoint tested with invalid target (expects 404 on target, not route)
-
-**All smoke tests are read-only, non-mutating, no social publishing.**
-
----
-
-## 7. Gate Prerequisites
-
-### Gate 1 — Apply Migrations (0002 + 0003)
-
-| Prerequisite | Status | Notes |
-|--------------|--------|-------|
-| CI green on `main` | ✅ | Commit `8a858e5` - all 3 CI jobs pass |
-| Owner explicit approval | ❌ Pending | **Required** |
-| GitHub Secrets configured | ⚠️ Unknown | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `SAP_API_KEY`, `ENCRYPTION_KEY` |
-| Wrangler token scoped | ⚠️ Unknown | Must have D1, R2, Queues, Workers Scripts permissions |
-| Environment `production` approved | ⚠️ Unknown | GitHub Environment protection rules |
-
-**Blocker:** **Owner approval required** + GitHub Secrets verification.
-
-### Gate 2 — Deploy Worker
-
-| Prerequisite | Status | Notes |
-|--------------|--------|-------|
-| Gate 1 complete | ❌ Pending | Migrations must be applied first |
-| Owner explicit approval | ❌ Pending | **Required** |
-| GitHub Secrets for secrets sync | ⚠️ Unknown | `SAP_API_KEY`, `ENCRYPTION_KEY`, platform/AI keys |
-| `ENCRYPTION_KEY` verified in production | ⚠️ Unknown | Must match local value |
-| Smoke test passes | ❌ Pending | Post-deploy health check |
-
-**Blocker:** **Gate 1 must complete first** + Owner approval.
-
----
-
-## 8. Final Validation Matrix
-
-| Check | Status | Evidence |
-|-------|--------|----------|
-| D1 backup/restore local test | **PASS** | Migrations apply, schema verified, idempotency tested, FK constraints work |
-| Migration 0002 safety | **PASS** | Additive only, no destructive SQL, `IF NOT EXISTS` on tables/indexes |
-| Migration 0003 safety | **PASS** | Additive only, no dependencies |
-| Migration ordering | **PASS** | 0001 → 0002 → 0003; Wrangler tracks |
-| Migration idempotency | **PASS (partial)** | CREATE TABLE/INDEX idempotent; ALTER TABLE not (Wrangler handles) |
-| Deploy workflow manual gate | **PASS** | `workflow_dispatch`, `environment: production` |
-| `skip_migrations=false` default | **PASS** | Migrations run unless explicitly skipped |
-| Migration before deploy | **PASS** | Step order verified in workflow |
-| Secret handling secure | **PASS** | No echo, `>/dev/null`, required secrets fail fast |
-| Smoke tests read-only | **PASS** | Health check only, no mutation |
-| Environment protection | **NOT TESTED** | Requires GitHub UI verification |
-| Gate 1 prerequisites | **IDENTIFIED** | Owner approval + secrets verification |
-| Gate 2 prerequisites | **IDENTIFIED** | Gate 1 + Owner approval + secrets |
-
----
-
-## 9. Conclusion
-
-**GATE 1 READY FOR OWNER APPROVAL** (with conditions)
-
-### Conditions for Gate 1 Approval:
-1. ✅ CI green on `main` (commit `8a858e5`)
-2. ✅ Migration safety validated (local test)
-3. ⚠️ **Owner must verify GitHub Secrets:** `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `SAP_API_KEY`, `ENCRYPTION_KEY` exist in GitHub Secrets
-3. ⚠️ **Owner must verify GitHub Environment `production` protection rules** (required reviewers, wait timer)
-4. ⚠️ **Owner must approve** the "Deploy to Cloudflare" workflow run with `skip_migrations=false`
-
-### After Gate 1:
-- Gate 2 (Deploy Worker) ready for owner approval
-- Gates 3–5 follow sequentially
-
-**No production action is authorized by this validation.** Each gate requires explicit, separate owner approval.
+**READY WITH CONDITIONS** (see [`UNIFIED_PRODUCTION_READINESS_REPORT.md`](./UNIFIED_PRODUCTION_READINESS_REPORT.md) for the complete integrated readiness assessment and exact owner sequence).
