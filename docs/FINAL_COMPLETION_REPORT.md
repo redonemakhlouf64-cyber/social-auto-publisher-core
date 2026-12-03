@@ -3,9 +3,11 @@
 **Repository:** `redonemakhlouf64-cyber/social-auto-publisher-core`
 **Latest `origin/main` at start of pass:** `7d9fe5e` (Add final operational
 validation)
-**Working branch:** `fix/deployment-approval-gates`
+**Working branch:** `fix/deployment-approval-gates` (HEAD `dc19d45`)
 **PR:** [#2](https://github.com/redonemakhlouf64-cyber/social-auto-publisher-core/pull/2)
 against `main` (open, not merged)
+**PR CI (run `47082446797`):** `backend`, `frontend`, `browser-bridge`,
+`workflow-static` — all **pass**
 **Production actions performed:** **none**
 
 ---
