@@ -4,7 +4,8 @@
 **Repository:** `redonemakhlouf64-cyber/social-auto-publisher-core`
 **Base:** `main` @ `916cf29` (PR #1 and PR #2 merged)
 **Work branch:** `chore/release-readiness-backup-validation`
-**PR:** opened against `main` from that branch (not merged)
+**PR:** [#3](https://github.com/redonemakhlouf64-cyber/social-auto-publisher-core/pull/3)
+against `main` (open, not merged)
 **Production actions performed:** **none**
 
 ---
