@@ -1,0 +1,46 @@
+name: Production Smoke
+
+# Authenticated, non-publishing smoke test against the deployed Worker.
+# Uses the existing SAP_API_KEY repository secret without printing it.
+# Creates and removes one draft and one image; never publishes or schedules.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type RUN_PRODUCTION_SMOKE to run the authenticated production smoke test'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-smoke
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    if: github.ref == 'refs/heads/main' && inputs.confirm == 'RUN_PRODUCTION_SMOKE'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Verify required secret is available
+        env:
+          SAP_API_KEY: ${{ secrets.SAP_API_KEY }}
+        run: |
+          if [ -z "$SAP_API_KEY" ]; then
+            echo "::error::SAP_API_KEY is not configured in the repository secrets."
+            exit 1
+          fi
+          echo "SAP_API_KEY is present."
+
+      - name: Run non-publishing production smoke test
+        env:
+          SAP_API_KEY: ${{ secrets.SAP_API_KEY }}
+          PRODUCTION_BASE_URL: https://social-auto-publisher-core.makhloufmohssine43.workers.dev
+        run: node tests/production-smoke.mjs

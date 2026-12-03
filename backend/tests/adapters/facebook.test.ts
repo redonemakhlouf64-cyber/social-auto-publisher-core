@@ -40,15 +40,22 @@ describe('FacebookAdapter', () => {
     expect(authorizationUrl).toContain('pages_manage_posts');
   });
 
-  it('handleCallback exchanges code and returns first page account', async () => {
+  it('handleCallback exchanges the code for a long-lived token before listing Pages', async () => {
     const a = new FacebookAdapter(envWithCreds());
-    let tokenBody: any = null;
+    const bodies: { short?: URLSearchParams; long?: URLSearchParams } = {};
+    let accountsUrl = '';
     mockFetch(async (url, init) => {
       if (url.includes('/oauth/access_token')) {
-        tokenBody = init?.body;
-        return new Response(JSON.stringify({ access_token: 'user-token-123', expires_in: 5184000 }), { status: 200 });
+        const body = new URLSearchParams(String(init?.body));
+        if (body.get('grant_type') === 'fb_exchange_token') {
+          bodies.long = body;
+          return new Response(JSON.stringify({ access_token: 'long-user-token', expires_in: 5184000 }), { status: 200 });
+        }
+        bodies.short = body;
+        return new Response(JSON.stringify({ access_token: 'short-user-token', expires_in: 3600 }), { status: 200 });
       }
       if (url.includes('/me/accounts')) {
+        accountsUrl = url;
         return new Response(JSON.stringify({ data: [{ id: 'page-1', name: 'My Page', access_token: 'page-token-456', category: 'Company' }] }), { status: 200 });
       }
       return new Response(JSON.stringify({}), { status: 200 });
@@ -58,9 +65,29 @@ describe('FacebookAdapter', () => {
     expect(result.accessToken).toBe('page-token-456');
     expect(result.platformAccountId).toBe('page-1');
     expect(result.platformAccountName).toBe('My Page');
-    const bodyStr = String(tokenBody);
-    expect(bodyStr).toContain('code=auth-code-123');
-    expect(bodyStr).toContain('client_secret=app-secret');
+    expect(bodies.short?.get('code')).toBe('auth-code-123');
+    expect(bodies.short?.get('client_secret')).toBe('app-secret');
+    expect(bodies.long?.get('client_secret')).toBe('app-secret');
+    expect(bodies.long?.get('fb_exchange_token')).toBe('short-user-token');
+    expect(accountsUrl).toContain('access_token=long-user-token');
+    expect(accountsUrl).not.toContain('short-user-token');
+  });
+
+  it('fails the connection when Meta rejects the long-lived token exchange', async () => {
+    const a = new FacebookAdapter(envWithCreds());
+    mockFetch(async (url, init) => {
+      if (url.includes('/oauth/access_token')) {
+        const body = new URLSearchParams(String(init?.body));
+        if (body.get('grant_type') === 'fb_exchange_token') {
+          return new Response(JSON.stringify({ error: { message: 'Invalid token' } }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ access_token: 'short-user-token' }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ data: [] }), { status: 200 });
+    });
+    await expect(a.handleCallback({ code: 'auth-code-123' })).rejects.toMatchObject({
+      code: 'CREDENTIALS_ERROR',
+    });
   });
 
   it('publishes a text post to /feed', async () => {

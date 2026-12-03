@@ -188,15 +188,25 @@ describe('PinterestAdapter', () => {
     });
   });
 
-  it('lists boards with Bearer auth and parses items', async () => {
+  it('lists every board page with Bearer auth and follows the bookmark', async () => {
     const a = new PinterestAdapter(envWithCreds());
-    let auth = '';
-    mockFetch(async (_url, init) => {
-      auth = String((init?.headers as Record<string, string>)?.Authorization ?? '');
-      return new Response(JSON.stringify({ items: [{ id: 'b1', name: 'Board One' }] }), { status: 200 });
+    const auth: string[] = [];
+    const urls: string[] = [];
+    mockFetch(async (url, init) => {
+      urls.push(url);
+      auth.push(String((init?.headers as Record<string, string>)?.Authorization ?? ''));
+      if (url.includes('bookmark=next-page')) {
+        return new Response(JSON.stringify({ items: [{ id: 'b2', name: 'Board Two' }], bookmark: null }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ items: [{ id: 'b1', name: 'Board One' }], bookmark: 'next-page' }), { status: 200 });
     });
-    await expect(a.listBoards('token-1')).resolves.toEqual([{ id: 'b1', name: 'Board One' }]);
-    expect(auth).toBe('Bearer token-1');
+    await expect(a.listBoards('token-1')).resolves.toEqual([
+      { id: 'b1', name: 'Board One' },
+      { id: 'b2', name: 'Board Two' },
+    ]);
+    expect(urls).toHaveLength(2);
+    expect(urls[1]).toContain('bookmark=next-page');
+    expect(auth).toEqual(['Bearer token-1', 'Bearer token-1']);
   });
 
   it('requires a non-empty image for a pin', async () => {
